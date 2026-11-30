@@ -1,0 +1,1533 @@
+import AppKit
+import Foundation
+import IOKit.pwr_mgt
+import Observation
+import QuartzCore
+
+@Observable
+public final class MediaSession: @unchecked Sendable {
+    public private(set) var state: PlaybackState = .idle
+    public private(set) var metadata: MediaMetadata?
+    public private(set) var currentTime: TimeInterval = 0
+    public private(set) var duration: TimeInterval = 0
+    public private(set) var playbackRate: Double = 1.0
+    public private(set) var volume: Float = 0.65
+    public private(set) var isMuted: Bool = false
+    public private(set) var scalingMode: VideoScalingMode = .bicubic
+    public private(set) var aspectRatioMode: VideoAspectRatioMode = .original
+    public private(set) var subtitleScale: Float = 1.0
+    public private(set) var subtitleFontStyle: SubtitleFontStyle = .avenirNext
+    public private(set) var subtitleBackgroundStyle: SubtitleBackgroundStyle = .shadow
+    public private(set) var subtitleDelay: TimeInterval = 0.0
+    public private(set) var audioDelay: TimeInterval = 0.0
+    public private(set) var loopStart: TimeInterval?
+    public private(set) var loopEnd: TimeInterval?
+
+    public private(set) var selectedVideoTrackID: Int32 = -1
+    public private(set) var selectedAudioTrackID: Int32 = -1
+    public private(set) var selectedSubtitleTrackID: Int32 = -1
+    public private(set) var externalSubtitleURL: URL?
+    public private(set) var externalSubtitleTracks: [ExternalSubtitleOption] = []
+    public private(set) var generatedSubtitleLabel: String?
+    public private(set) var aiSubtitleProgress: SubtitleAIProgress?
+    public private(set) var aiSubtitleError: String?
+    public private(set) var isLiveAIActive: Bool = false
+
+    public private(set) var activeSubtitleCue: SubtitleCue?
+    public private(set) var currentChapter: ChapterInfo?
+    public private(set) var stats: PlaybackStats = .empty
+    public private(set) var recentFiles: [MediaHistoryEntry] = []
+
+    public let historyStore: PlaybackHistoryStore
+    private let demuxer = Demuxer()
+    private let audioRingBuffer = SPSCAudioRingBuffer(capacityFrames: 65_536, channels: 2, sampleRate: 48_000)
+    private let videoDecoder: VideoDecoder
+    private let audioDecoder: AudioDecoder
+    private let audioEngine: AudioEngine
+    private let subtitleEngine: SubtitleEngine
+    private let thumbnailGenerator = ThumbnailGenerator()
+    private let clock = SyncClock()
+    private var aiTask: Task<Void, Never>?
+
+    @ObservationIgnored private let liveAILock = NSLock()
+    @ObservationIgnored private var liveAISourceLocale: String?
+    @ObservationIgnored private var liveAITargetLanguage: String?
+    @ObservationIgnored private var liveAISaveSRT: Bool = true
+    @ObservationIgnored private var liveStreamRangeStart: TimeInterval = 0
+    @ObservationIgnored private var liveStreamLatestPTS: TimeInterval = 0
+    @ObservationIgnored private var liveStreamGeneration: UInt64 = 0
+
+    @ObservationIgnored private let frameStateLock = NSLock()
+    @ObservationIgnored private var openGeneration: UInt64 = 0
+    @ObservationIgnored private var hasAudioStream = false
+    @ObservationIgnored private var hasVideoStream = false
+    @ObservationIgnored private var lastPresentedFrame: DecodedVideoFrame?
+    @ObservationIgnored private var currentVideoCodecName: String = "-"
+    @ObservationIgnored private var currentAudioCodecName: String = "-"
+    @ObservationIgnored private var currentSourceFPS: Double = 0
+    @ObservationIgnored private var droppedFrameCount: UInt64 = 0
+    @ObservationIgnored private var presentedFrameCounter: Int = 0
+    @ObservationIgnored private var fpsWindowStart: CFTimeInterval = CACurrentMediaTime()
+    @ObservationIgnored private var measuredRenderedFPS: Double = 0
+    @ObservationIgnored private var lastAVSyncOffsetMs: Double = 0
+    @ObservationIgnored private var currentEDRHeadroom: Float = 1.0
+    @ObservationIgnored private var lastHistorySaveTime: CFTimeInterval = 0
+    @ObservationIgnored private var lastLoopSeekHostTime: CFTimeInterval = 0
+    @ObservationIgnored private var uiRefreshTimer: Timer?
+    @ObservationIgnored private var sleepAssertionID: IOPMAssertionID = 0
+    @ObservationIgnored private var hasSleepAssertion = false
+
+    @ObservationIgnored public var onFrameNeedsImmediateDisplay: (@Sendable (DecodedVideoFrame) -> Void)?
+    @ObservationIgnored public var onPlaybackStateChanged: (@Sendable (PlaybackState) -> Void)?
+    @ObservationIgnored public var onPlaybackEnded: (@Sendable () -> Void)?
+    @ObservationIgnored public var onLiveAISeekRestartRequested: (@Sendable (_ locale: String, _ targetLanguage: String?, _ saveSRT: Bool, _ startSeconds: TimeInterval) -> Void)?
+    @ObservationIgnored public var onLiveAICancelled: (@Sendable () -> Void)?
+
+    public init(historyStore: PlaybackHistoryStore = PlaybackHistoryStore()) {
+        self.historyStore = historyStore
+        self.recentFiles = historyStore.recentEntries()
+        if let savedFont = UserDefaults.standard.string(forKey: "luma.subtitleFontStyle"),
+           let style = SubtitleFontStyle(rawValue: savedFont) {
+            self.subtitleFontStyle = style
+        }
+        if let savedBg = UserDefaults.standard.string(forKey: "luma.subtitleBackgroundStyle"),
+           let bg = SubtitleBackgroundStyle(rawValue: savedBg) {
+            self.subtitleBackgroundStyle = bg
+        }
+        let initialVolume: Float
+        if let savedVol = UserDefaults.standard.object(forKey: "luma.volume") as? NSNumber {
+            initialVolume = max(0.0, min(1.0, savedVol.floatValue))
+        } else {
+            initialVolume = 0.65
+        }
+        let initialMuted = UserDefaults.standard.bool(forKey: "luma.isMuted")
+        self.volume = initialVolume
+        self.isMuted = initialMuted
+        self.videoDecoder = VideoDecoder(packetQueue: demuxer.videoPacketQueue)
+        self.audioDecoder = AudioDecoder(packetQueue: demuxer.audioPacketQueue, ringBuffer: audioRingBuffer, outputSampleRate: 48_000)
+        self.audioEngine = AudioEngine(ringBuffer: audioRingBuffer, sampleRate: 48_000)
+        self.audioEngine.setVolume(initialVolume)
+        self.audioEngine.setMuted(initialMuted)
+        self.subtitleEngine = SubtitleEngine(packetQueue: demuxer.subtitlePacketQueue)
+
+        videoDecoder.onPostSeekFrameReady = { [weak self] frame in
+            guard let self else { return }
+            self.setLastPresentedFrame(frame)
+            self.onFrameNeedsImmediateDisplay?(frame)
+        }
+    }
+
+    deinit {
+        close()
+        historyStore.flush()
+    }
+
+    /// Flushes any pending asynchronous history persistence synchronously (used on app exit).
+    public func flushHistory() {
+        historyStore.flush()
+    }
+
+    public func open(url: URL, autoPlay: Bool = true, restoreHistory: Bool = true) {
+        close()
+        let currentOpenGen = bumpOpenGeneration()
+        updateUI {
+            self.state = .loading
+            self.currentTime = 0
+            self.duration = 0
+            self.activeSubtitleCue = nil
+            self.stats = .empty
+        }
+
+        do {
+            let meta = try demuxer.open(url: url)
+            let savedEntry = restoreHistory ? historyStore.entry(for: url) : nil
+
+            let vIdx = demuxer.activeVideoStreamIndex
+            var aIdx = demuxer.activeAudioStreamIndex
+            var sIdx = demuxer.activeSubtitleStreamIndex
+
+            if let savedAudio = savedEntry?.audioTrackID,
+               meta.audioTracks.contains(where: { $0.id == savedAudio }),
+               savedAudio != aIdx {
+                _ = demuxer.selectStream(kind: .audio, streamIndex: savedAudio)
+                aIdx = savedAudio
+            }
+
+            if let savedSub = savedEntry?.subtitleTrackID {
+                if savedSub < 0 {
+                    _ = demuxer.selectStream(kind: .subtitle, streamIndex: -1)
+                    sIdx = -1
+                } else if meta.subtitleTracks.contains(where: { $0.id == savedSub }), savedSub != sIdx {
+                    _ = demuxer.selectStream(kind: .subtitle, streamIndex: savedSub)
+                    sIdx = savedSub
+                }
+            }
+
+            let epoch = demuxer.videoPacketQueue.epoch
+
+            var videoTrackInfo: MediaTrackInfo?
+            var audioTrackInfo: MediaTrackInfo?
+
+            if vIdx >= 0, let vStream = demuxer.streamPointer(at: vIdx) {
+                try videoDecoder.configure(stream: vStream, epoch: epoch, allowHardware: true)
+                hasVideoStream = true
+                videoTrackInfo = meta.videoTracks.first(where: { $0.id == vIdx })
+            } else {
+                hasVideoStream = false
+            }
+
+            if aIdx >= 0, let aStream = demuxer.streamPointer(at: aIdx) {
+                try audioDecoder.configure(stream: aStream, epoch: epoch)
+                hasAudioStream = true
+                audioTrackInfo = meta.audioTracks.first(where: { $0.id == aIdx })
+            } else {
+                hasAudioStream = false
+            }
+
+            if sIdx >= 0, let sStream = demuxer.streamPointer(at: sIdx) {
+                try? subtitleEngine.configureEmbedded(stream: sStream, epoch: epoch)
+                subtitleEngine.startEmbeddedDecoder()
+            }
+
+            loadMatchingDirectExternalSubtitle(for: url)
+
+            currentVideoCodecName = videoTrackInfo?.codecName.uppercased() ?? "-"
+            currentAudioCodecName = audioTrackInfo?.codecName.uppercased() ?? "-"
+            currentSourceFPS = videoTrackInfo?.fps ?? 0
+            droppedFrameCount = 0
+            presentedFrameCounter = 0
+            fpsWindowStart = CACurrentMediaTime()
+            measuredRenderedFPS = 0
+            setLastPresentedFrame(nil)
+
+            let resumePTS = restoreHistory ? (historyStore.resumePosition(for: url) ?? 0.0) : 0.0
+            clock.reset(to: resumePTS, paused: !autoPlay)
+            clock.setRate(playbackRate)
+
+            // Pre-configure seek state BEFORE launching worker threads so resume playback skips decoding frame 0..resumePTS.
+            if resumePTS > 0.1 {
+                performSeek(to: resumePTS, tolerance: 0.08)
+            }
+
+            demuxer.startReading()
+            if hasVideoStream { videoDecoder.start() }
+            if hasAudioStream { audioDecoder.start() }
+
+            if autoPlay {
+                if hasAudioStream { audioEngine.start() }
+                updateSleepAssertion(preventSleep: true)
+            }
+
+            if hasVideoStream {
+                thumbnailGenerator.open(url: url, targetWidth: 240)
+            }
+
+            let finalAudioIdx = aIdx
+            let finalSubIdx = sIdx
+            let restoredScaling = savedEntry?.scalingModeRaw.flatMap { VideoScalingMode(rawValue: $0) }
+            let restoredAspect = savedEntry?.aspectRatioRaw.flatMap { VideoAspectRatioMode(rawValue: $0) }
+            historyStore.saveProgress(
+                for: meta.url,
+                position: resumePTS,
+                duration: meta.duration,
+                audioTrackID: finalAudioIdx,
+                subtitleTrackID: finalSubIdx,
+                scalingMode: restoredScaling,
+                aspectRatio: restoredAspect,
+                flushImmediately: false
+            )
+            let updatedRecents = historyStore.recentEntries()
+            updateUI {
+                self.metadata = meta
+                self.duration = meta.duration
+                self.currentTime = resumePTS
+                if let restoredScaling {
+                    self.scalingMode = restoredScaling
+                }
+                self.aspectRatioMode = restoredAspect ?? .original
+                self.selectedVideoTrackID = vIdx
+                self.selectedAudioTrackID = finalAudioIdx
+                self.selectedSubtitleTrackID = finalSubIdx
+                self.currentChapter = self.chapter(at: resumePTS, in: meta.chapters)
+                self.recentFiles = updatedRecents
+                self.state = autoPlay ? .playing : .paused
+                self.startUITimer()
+            }
+
+            scheduleAsyncExternalSubtitleDiscovery(for: url, generation: currentOpenGen)
+        } catch {
+            close()
+            updateUI {
+                self.state = .failed(error.localizedDescription)
+            }
+        }
+    }
+
+    public func close() {
+        _ = bumpOpenGeneration()
+        cancelAISubtitles()
+        persistPlaybackProgress()
+        updateSleepAssertion(preventSleep: false)
+        stopUITimer()
+
+        audioEngine.stop()
+        videoDecoder.beginStop()
+        audioDecoder.beginStop()
+        subtitleEngine.beginStopEmbeddedDecoder()
+        demuxer.beginClose()
+
+        videoDecoder.finishStop()
+        audioDecoder.finishStop()
+        subtitleEngine.finishStopEmbeddedDecoder()
+        thumbnailGenerator.close()
+        demuxer.finishClose()
+        audioRingBuffer.reset(initialPTS: 0)
+
+        setLastPresentedFrame(nil)
+        hasAudioStream = false
+        hasVideoStream = false
+
+        let updatedRecents = historyStore.recentEntries()
+        updateUI {
+            self.metadata = nil
+            self.activeSubtitleCue = nil
+            self.currentChapter = nil
+            self.subtitleDelay = 0.0
+            self.audioDelay = 0.0
+            self.loopStart = nil
+            self.loopEnd = nil
+            self.selectedVideoTrackID = -1
+            self.selectedAudioTrackID = -1
+            self.selectedSubtitleTrackID = -1
+            self.externalSubtitleURL = nil
+            self.externalSubtitleTracks = []
+            self.generatedSubtitleLabel = nil
+            self.aiSubtitleProgress = nil
+            self.aiSubtitleError = nil
+            self.aspectRatioMode = .original
+            self.recentFiles = updatedRecents
+            self.state = .idle
+        }
+    }
+
+    public func refreshRecentFiles() {
+        let entries = historyStore.recentEntries()
+        updateUI { [weak self] in
+            self?.recentFiles = entries
+        }
+    }
+
+    public func removeRecentFile(fileKey: String) {
+        historyStore.removeEntry(forFileKey: fileKey)
+        refreshRecentFiles()
+    }
+
+    public func clearRecentFiles() {
+        historyStore.clearAll()
+        refreshRecentFiles()
+    }
+
+    public func play() {
+        guard state == .paused || state == .ended else { return }
+        if state == .ended {
+            seek(to: 0)
+        }
+        clock.setPaused(false)
+        if hasAudioStream { audioEngine.start() }
+        updateSleepAssertion(preventSleep: true)
+        updateUI { self.state = .playing }
+    }
+
+    public func pause() {
+        guard state == .playing else { return }
+        clock.setPaused(true)
+        audioEngine.pause()
+        updateSleepAssertion(preventSleep: false)
+        persistPlaybackProgress()
+        let updatedRecents = historyStore.recentEntries()
+        updateUI {
+            self.recentFiles = updatedRecents
+            self.state = .paused
+        }
+    }
+
+    public func togglePlayPause() {
+        if state == .playing {
+            pause()
+        } else {
+            play()
+        }
+    }
+
+    public func seek(to seconds: TimeInterval) {
+        guard metadata != nil else { return }
+        let maxSeekTarget = duration > 0.5 ? duration - 0.25 : duration
+        let clamped = max(0, duration > 0 ? min(maxSeekTarget, seconds) : seconds)
+        let isCurrentlyPaused = (state != .playing)
+
+        clock.reset(to: clamped, paused: isCurrentlyPaused)
+        performSeek(to: clamped, tolerance: 0.04)
+
+        handleSeekForLiveAI(targetPTS: clamped)
+
+        updateUI {
+            self.currentTime = clamped
+            if self.state == .ended {
+                self.state = .paused
+            }
+        }
+    }
+
+    public func seekRelative(_ deltaSeconds: TimeInterval) {
+        seek(to: clock.currentMediaTime() + deltaSeconds)
+    }
+
+    public func stepForwardFrame() {
+        guard hasVideoStream else { return }
+        if state == .playing {
+            pause()
+        }
+        if let next = videoDecoder.frameQueue.popBlocking(timeout: 0.25) {
+            setLastPresentedFrame(next)
+            clock.reset(to: next.pts, paused: true)
+            onFrameNeedsImmediateDisplay?(next)
+            updateUI {
+                self.currentTime = next.pts
+            }
+        }
+    }
+
+    public func stepBackwardFrame() {
+        guard hasVideoStream, metadata != nil else { return }
+        if state == .playing {
+            pause()
+        }
+        let currentFrame = getLastPresentedFrame()
+        let curPTS = currentFrame?.pts ?? clock.currentMediaTime()
+        let frameDur = currentFrame?.duration ?? (currentSourceFPS > 0 ? 1.0 / currentSourceFPS : (1.0 / 30.0))
+        let targetPTS = max(0.0, curPTS - frameDur * 0.55)
+        clock.reset(to: max(0.0, curPTS - frameDur), paused: true)
+        performSeek(to: targetPTS, tolerance: 0.002)
+        updateUI {
+            self.currentTime = max(0.0, curPTS - frameDur)
+        }
+    }
+
+    public func adjustAudioDelay(_ deltaSeconds: TimeInterval) {
+        updateUI { self.audioDelay += deltaSeconds }
+    }
+
+    public func resetAudioDelay() {
+        updateUI { self.audioDelay = 0.0 }
+    }
+
+    public func toggleABLoop() {
+        let now = clock.currentMediaTime()
+        if loopStart == nil {
+            updateUI { self.loopStart = now }
+        } else if loopEnd == nil {
+            let start = loopStart ?? 0
+            let (a, b) = now >= start ? (start, max(start + 0.25, now)) : (now, max(now + 0.25, start))
+            updateUI {
+                self.loopStart = a
+                self.loopEnd = b
+            }
+            seek(to: a)
+        } else {
+            clearABLoop()
+        }
+    }
+
+    public func clearABLoop() {
+        updateUI {
+            self.loopStart = nil
+            self.loopEnd = nil
+        }
+    }
+
+    public func captureScreenshot(to directoryURL: URL? = nil, renderer: MetalVideoRenderer? = MetalVideoRenderer()) -> URL? {
+        guard let frame = getLastPresentedFrame(), let renderer else { return nil }
+        let cue = currentSubtitleCueForRender()
+        guard let pngData = renderer.renderToPNGData(
+            frame: frame,
+            subtitleCue: cue,
+            edrHeadroom: currentEDRHeadroom,
+            scalingMode: scalingMode,
+            subtitleScale: subtitleScale,
+            subtitleFontStyle: subtitleFontStyle,
+            subtitleBackgroundStyle: subtitleBackgroundStyle
+        ) else {
+            return nil
+        }
+
+        let targetDir = directoryURL ?? FileManager.default.urls(for: .picturesDirectory, in: .userDomainMask).first?
+            .appendingPathComponent("Luma", isDirectory: true)
+            ?? FileManager.default.temporaryDirectory
+        try? FileManager.default.createDirectory(at: targetDir, withIntermediateDirectories: true)
+
+        let rawTitle = metadata?.title ?? "Capture"
+        let safeTitle = rawTitle.replacingOccurrences(of: "/", with: "-")
+        let formatter = DateFormatter()
+        formatter.dateFormat = "yyyyMMdd_HHmmss"
+        let stamp = formatter.string(from: Date())
+        let outURL = targetDir.appendingPathComponent("Luma_\(safeTitle)_\(stamp).png")
+
+        do {
+            try pngData.write(to: outURL, options: [.atomic])
+            return outURL
+        } catch {
+            return nil
+        }
+    }
+
+    public func setRate(_ newRate: Double) {
+        let clamped = max(0.25, min(4.0, newRate))
+        clock.setRate(clamped)
+        audioEngine.setRate(clamped)
+        updateUI { self.playbackRate = clamped }
+    }
+
+    public func setVolume(_ newVolume: Float) {
+        let clamped = max(0.0, min(1.0, newVolume))
+        UserDefaults.standard.set(clamped, forKey: "luma.volume")
+        audioEngine.setVolume(clamped)
+        updateUI { self.volume = clamped }
+    }
+
+    public func toggleMute() {
+        let nextMuted = !isMuted
+        UserDefaults.standard.set(nextMuted, forKey: "luma.isMuted")
+        audioEngine.setMuted(nextMuted)
+        updateUI { self.isMuted = nextMuted }
+    }
+
+    public func selectAudioTrack(id streamID: Int32) {
+        guard let meta = metadata,
+              let track = meta.audioTracks.first(where: { $0.id == streamID }) else { return }
+
+        let targetTime = clock.currentMediaTime()
+        audioDecoder.stop()
+        let newEpoch = demuxer.selectStream(kind: .audio, streamIndex: streamID)
+        if let stream = demuxer.streamPointer(at: streamID) {
+            try? audioDecoder.configure(stream: stream, epoch: newEpoch)
+            audioDecoder.start()
+            performSeek(to: targetTime, tolerance: 0.04)
+            currentAudioCodecName = track.codecName.uppercased()
+            updateUI { self.selectedAudioTrackID = streamID }
+        }
+    }
+
+    public func selectSubtitleTrack(id streamID: Int32) {
+        cancelAISubtitles()
+        subtitleEngine.clearExternal()
+        if streamID < 0 {
+            subtitleEngine.stopEmbeddedDecoder()
+            _ = demuxer.selectStream(kind: .subtitle, streamIndex: -1)
+            updateUI {
+                self.selectedSubtitleTrackID = -1
+                self.externalSubtitleURL = nil
+                self.generatedSubtitleLabel = nil
+                self.activeSubtitleCue = nil
+            }
+            return
+        }
+
+        let targetTime = clock.currentMediaTime()
+        subtitleEngine.stopEmbeddedDecoder()
+        let newEpoch = demuxer.selectStream(kind: .subtitle, streamIndex: streamID)
+        if let stream = demuxer.streamPointer(at: streamID) {
+            try? subtitleEngine.configureEmbedded(stream: stream, epoch: newEpoch)
+            subtitleEngine.startEmbeddedDecoder()
+            performSeek(to: targetTime, tolerance: 0.04)
+            updateUI {
+                self.selectedSubtitleTrackID = streamID
+                self.externalSubtitleURL = nil
+                self.generatedSubtitleLabel = nil
+            }
+        }
+    }
+
+    public func loadExternalSubtitle(url: URL) throws {
+        cancelAISubtitles()
+        try subtitleEngine.loadExternalFile(at: url)
+        updateUI {
+            self.externalSubtitleURL = url
+            self.generatedSubtitleLabel = nil
+            self.selectedSubtitleTrackID = -1
+        }
+    }
+
+    public var hasTranslatableTextSubtitles: Bool {
+        if !subtitleEngine.currentTextCues().isEmpty {
+            return true
+        }
+        guard selectedSubtitleTrackID >= 0,
+              let track = metadata?.subtitleTracks.first(where: { $0.id == selectedSubtitleTrackID }) else {
+            return false
+        }
+        let codec = track.codecName.lowercased()
+        return !codec.contains("pgs") && !codec.contains("dvd") && !codec.contains("dvb")
+    }
+
+    public func cancelAISubtitles() {
+        aiTask?.cancel()
+        aiTask = nil
+        liveAILock.lock()
+        liveStreamGeneration &+= 1
+        liveAISourceLocale = nil
+        liveAITargetLanguage = nil
+        liveAILock.unlock()
+        onLiveAICancelled?()
+        updateUI {
+            self.isLiveAIActive = false
+            self.aiSubtitleProgress = nil
+        }
+    }
+
+    public func currentLiveMediaTime() -> TimeInterval {
+        clock.currentMediaTime()
+    }
+
+    public func configureLiveAIMetadata(
+        speechLocaleID: String,
+        targetLanguage: String?,
+        saveSRT: Bool,
+        startSeconds: TimeInterval
+    ) -> UInt64 {
+        liveAILock.lock()
+        liveStreamGeneration &+= 1
+        let gen = liveStreamGeneration
+        liveAISourceLocale = speechLocaleID
+        liveAITargetLanguage = targetLanguage
+        liveAISaveSRT = saveSRT
+        liveStreamRangeStart = startSeconds
+        liveStreamLatestPTS = startSeconds
+        liveAILock.unlock()
+
+        updateUI {
+            self.isLiveAIActive = true
+            self.aiSubtitleError = nil
+        }
+        return gen
+    }
+
+    public func isCurrentLiveGeneration(_ generation: UInt64) -> Bool {
+        liveAILock.lock()
+        defer { liveAILock.unlock() }
+        return liveStreamGeneration == generation
+    }
+
+    public func updateLiveAIProgress(latestPTS: TimeInterval) {
+        liveAILock.lock()
+        if latestPTS > liveStreamLatestPTS {
+            liveStreamLatestPTS = latestPTS
+        }
+        liveAILock.unlock()
+    }
+
+    public func applyLiveSubtitleUpdate(
+        finalized: [SubtitleCue],
+        volatile: [SubtitleCue],
+        label: String,
+        generation: UInt64
+    ) {
+        guard isCurrentLiveGeneration(generation) else { return }
+        subtitleEngine.setGeneratedCues(finalized, volatile: volatile)
+
+        if let maxEnd = finalized.last?.endTime ?? volatile.last?.endTime {
+            updateLiveAIProgress(latestPTS: maxEnd)
+        }
+
+        let nowPTS = clock.currentMediaTime()
+        let activeNow = subtitleEngine.activeCue(at: nowPTS, delay: subtitleDelay)
+        if state != .playing, let frame = getLastPresentedFrame() {
+            onFrameNeedsImmediateDisplay?(frame)
+        }
+
+        updateUI {
+            self.selectedSubtitleTrackID = -1
+            self.externalSubtitleURL = nil
+            self.generatedSubtitleLabel = label
+            self.activeSubtitleCue = activeNow
+        }
+    }
+
+    /// Starts real-time streaming AI subtitles directly from the current playback timestamp (or `startSeconds`).
+    public func startLiveAISubtitles(
+        speechLocaleID: String,
+        startSeconds: TimeInterval? = nil,
+        saveSRT: Bool = true,
+        onCompleted: (@Sendable (Result<String, Error>) -> Void)? = nil
+    ) {
+        guard let meta = metadata else { return }
+        let mediaURL = meta.url
+        let audioIdx = selectedAudioTrackID
+        let resolvedStart = max(0.0, startSeconds ?? (clock.currentMediaTime() - 0.5))
+
+        aiTask?.cancel()
+        aiTask = nil
+
+        let gen = configureLiveAIMetadata(
+            speechLocaleID: speechLocaleID,
+            targetLanguage: nil,
+            saveSRT: saveSRT,
+            startSeconds: resolvedStart
+        )
+        let localized = Locale.current.localizedString(forIdentifier: speechLocaleID) ?? speechLocaleID
+        let labelText = "Live AI (\(localized))"
+
+        updateUI {
+            self.aiSubtitleProgress = SubtitleAIProgress(stage: "Live AI Subtitles", fraction: nil)
+            self.generatedSubtitleLabel = labelText
+        }
+
+        let task = Task.detached(priority: .userInitiated) { [weak self] in
+            guard let strongSelf = self else { return }
+            var finalized: [SubtitleCue] = []
+            do {
+                let stream = SubtitleAIService.liveSubtitleStream(
+                    from: mediaURL,
+                    audioStreamIndex: audioIdx,
+                    startSeconds: resolvedStart,
+                    localeIdentifier: speechLocaleID,
+                    maxAheadSeconds: { [weak strongSelf] in
+                        guard let s = strongSelf else { return nil }
+                        return s.clock.currentMediaTime() + 25.0
+                    }
+                )
+
+                for try await event in stream {
+                    try Task.checkCancellation()
+                    guard strongSelf.isCurrentLiveGeneration(gen) else { break }
+
+                    switch event {
+                    case .volatile(let vCue):
+                        strongSelf.applyLiveSubtitleUpdate(
+                            finalized: finalized,
+                            volatile: [vCue],
+                            label: labelText,
+                            generation: gen
+                        )
+                    case .finalized(let newCues):
+                        finalized.append(contentsOf: newCues)
+                        strongSelf.applyLiveSubtitleUpdate(
+                            finalized: finalized,
+                            volatile: [],
+                            label: labelText,
+                            generation: gen
+                        )
+                    }
+                }
+
+                guard strongSelf.isCurrentLiveGeneration(gen) else { return }
+                var savedURL: URL?
+                if saveSRT && !finalized.isEmpty {
+                    savedURL = SubtitleAIService.saveSRT(cues: finalized, nextTo: mediaURL, languageCode: speechLocaleID)
+                }
+                let finalURL = savedURL
+                strongSelf.updateUI {
+                    strongSelf.isLiveAIActive = false
+                    strongSelf.aiSubtitleProgress = nil
+                    if let finalURL {
+                        strongSelf.externalSubtitleURL = finalURL
+                        strongSelf.refreshDiscoveredExternalSubtitles(for: mediaURL)
+                    }
+                    onCompleted?(.success(labelText))
+                }
+            } catch is CancellationError {
+                // Handled by cancelAISubtitles() or seek restart
+            } catch {
+                guard strongSelf.isCurrentLiveGeneration(gen) else { return }
+                let err = error
+                strongSelf.updateUI {
+                    strongSelf.isLiveAIActive = false
+                    strongSelf.aiSubtitleProgress = nil
+                    strongSelf.aiSubtitleError = err.localizedDescription
+                    onCompleted?(.failure(err))
+                }
+            }
+        }
+        aiTask = task
+    }
+
+    private func handleSeekForLiveAI(targetPTS: TimeInterval) {
+        liveAILock.lock()
+        let locale = liveAISourceLocale
+        let targetLang = liveAITargetLanguage
+        let saveSRT = liveAISaveSRT
+        let rangeStart = liveStreamRangeStart
+        let latestPTS = liveStreamLatestPTS
+        liveAILock.unlock()
+
+        guard let locale, isLiveAIActive else { return }
+        if targetPTS < rangeStart - 1.0 || targetPTS > latestPTS + 2.0 {
+            let newStart = max(0.0, targetPTS - 0.5)
+            if targetLang == nil {
+                startLiveAISubtitles(speechLocaleID: locale, startSeconds: newStart, saveSRT: saveSRT)
+            } else {
+                onLiveAISeekRestartRequested?(locale, targetLang, saveSRT, newStart)
+            }
+        }
+    }
+
+    public func setAIProgress(_ progress: SubtitleAIProgress?) {
+        updateUI {
+            self.aiSubtitleProgress = progress
+        }
+    }
+
+    public func finishLiveAI() {
+        liveAILock.lock()
+        liveAISourceLocale = nil
+        liveAITargetLanguage = nil
+        liveAILock.unlock()
+        updateUI {
+            self.isLiveAIActive = false
+            self.aiSubtitleProgress = nil
+        }
+    }
+
+    public func extractAndTranscribeCues(speechLocaleID: String) async throws -> [SubtitleCue] {
+        guard let meta = metadata else { throw SubtitleAIError.emptyTranscription }
+        let mediaURL = meta.url
+        let audioIdx = selectedAudioTrackID
+        let engine = subtitleEngine
+
+        updateUI {
+            self.aiSubtitleError = nil
+            self.aiSubtitleProgress = SubtitleAIProgress(stage: "Extracting audio…", fraction: 0.0)
+        }
+
+        let extracted = try AudioTrackExtractor.extractMono16kAudio(
+            from: mediaURL,
+            preferredStreamIndex: audioIdx
+        ) { [weak self] pct in
+            guard let strongSelf = self else { return }
+            strongSelf.updateUI {
+                strongSelf.aiSubtitleProgress = SubtitleAIProgress(stage: "Extracting audio…", fraction: pct)
+            }
+        }
+        defer { try? FileManager.default.removeItem(at: extracted) }
+
+        try Task.checkCancellation()
+        updateUI {
+            self.aiSubtitleProgress = SubtitleAIProgress(stage: "Transcribing on Apple Silicon…", fraction: nil)
+        }
+
+        return try await SubtitleAIService.transcribeAudioFile(
+            at: extracted,
+            localeIdentifier: speechLocaleID
+        ) { [weak self] partialCues in
+            engine.setGeneratedCues(partialCues)
+            guard let strongSelf = self else { return }
+            strongSelf.updateUI {
+                strongSelf.selectedSubtitleTrackID = -1
+                strongSelf.externalSubtitleURL = nil
+                strongSelf.generatedSubtitleLabel = "AI (\(speechLocaleID))"
+            }
+        }
+    }
+
+    public func prepareSourceCuesForTranslation() async throws -> [SubtitleCue] {
+        guard let meta = metadata else { throw SubtitleAIError.emptyTranscription }
+        let mediaURL = meta.url
+        let subIdx = selectedSubtitleTrackID
+        let existingCues = subtitleEngine.currentTextCues()
+
+        updateUI {
+            self.aiSubtitleError = nil
+            self.aiSubtitleProgress = SubtitleAIProgress(stage: "Preparing subtitles…", fraction: nil)
+        }
+
+        let sourceCues = existingCues.isEmpty
+            ? SubtitleEngine.extractAllTextCues(from: mediaURL, streamIndex: subIdx)
+            : existingCues
+        guard !sourceCues.isEmpty else {
+            throw SubtitleAIError.emptyTranscription
+        }
+        return sourceCues
+    }
+
+    public func applyGeneratedOrTranslatedCues(
+        _ cues: [SubtitleCue],
+        languageCode: String,
+        isTranslation: Bool,
+        saveSRT: Bool
+    ) -> String {
+        subtitleEngine.setGeneratedCues(cues)
+        var savedURL: URL?
+        if saveSRT, let mediaURL = metadata?.url {
+            savedURL = SubtitleAIService.saveSRT(cues: cues, nextTo: mediaURL, languageCode: languageCode)
+        }
+        let localizedName = Locale.current.localizedString(forIdentifier: languageCode) ?? languageCode
+        let labelText = isTranslation ? "Translated (\(localizedName))" : "AI (\(localizedName))"
+        let finalURL = savedURL
+        let mediaURL = metadata?.url
+        updateUI {
+            self.selectedSubtitleTrackID = -1
+            self.externalSubtitleURL = finalURL
+            self.generatedSubtitleLabel = labelText
+            self.aiSubtitleProgress = nil
+            if let mediaURL {
+                self.refreshDiscoveredExternalSubtitles(for: mediaURL)
+            }
+        }
+        return labelText
+    }
+
+    public func generateAISubtitles(
+        speechLocaleID: String,
+        translateTo targetLanguageID: String? = nil,
+        saveSRT: Bool = true,
+        onCompleted: (@Sendable (Result<String, Error>) -> Void)? = nil
+    ) {
+        cancelAISubtitles()
+        let task = Task.detached(priority: .userInitiated) { [weak self] in
+            guard let self else { return }
+            await self.performGenerateAISubtitles(
+                speechLocaleID: speechLocaleID,
+                translateTo: targetLanguageID,
+                saveSRT: saveSRT,
+                translationSession: nil,
+                onCompleted: onCompleted
+            )
+        }
+        aiTask = task
+    }
+
+    public func performGenerateAISubtitles(
+        speechLocaleID: String,
+        translateTo targetLanguageID: String? = nil,
+        saveSRT: Bool = true,
+        translationSession: AnyObject? = nil,
+        onCompleted: (@Sendable (Result<String, Error>) -> Void)? = nil
+    ) async {
+        guard let meta = metadata else { return }
+        let mediaURL = meta.url
+        let audioIdx = selectedAudioTrackID
+        let localeObj = Locale(identifier: speechLocaleID)
+        let sourceLangCode = localeObj.language.languageCode?.identifier ?? "en"
+
+        updateUI {
+            self.aiSubtitleError = nil
+            self.aiSubtitleProgress = SubtitleAIProgress(stage: "Extracting audio…", fraction: 0.0)
+        }
+
+        let engine = subtitleEngine
+        var tempAudioURL: URL?
+        defer {
+            if let tempAudioURL {
+                try? FileManager.default.removeItem(at: tempAudioURL)
+            }
+        }
+
+        do {
+            let extracted = try AudioTrackExtractor.extractMono16kAudio(
+                from: mediaURL,
+                preferredStreamIndex: audioIdx
+            ) { [weak self] pct in
+                guard let strongSelf = self else { return }
+                strongSelf.updateUI {
+                    strongSelf.aiSubtitleProgress = SubtitleAIProgress(stage: "Extracting audio…", fraction: pct)
+                }
+            }
+            tempAudioURL = extracted
+            try Task.checkCancellation()
+
+            updateUI {
+                self.aiSubtitleProgress = SubtitleAIProgress(stage: "Transcribing on Apple Silicon…", fraction: nil)
+            }
+
+            let transcribedCues = try await SubtitleAIService.transcribeAudioFile(
+                at: extracted,
+                localeIdentifier: speechLocaleID
+            ) { [weak self] partialCues in
+                engine.setGeneratedCues(partialCues)
+                guard let strongSelf = self else { return }
+                strongSelf.updateUI {
+                    strongSelf.selectedSubtitleTrackID = -1
+                    strongSelf.externalSubtitleURL = nil
+                    strongSelf.generatedSubtitleLabel = "AI (\(speechLocaleID))"
+                }
+            }
+
+            try Task.checkCancellation()
+
+            var finalCues = transcribedCues
+            var finalLang = speechLocaleID
+            var labelText = "AI (\(Locale.current.localizedString(forIdentifier: speechLocaleID) ?? speechLocaleID))"
+
+            if let targetLang = targetLanguageID,
+               !targetLang.isEmpty,
+               Locale.Language(identifier: sourceLangCode).minimalIdentifier != Locale.Language(identifier: targetLang).minimalIdentifier {
+                updateUI {
+                    self.aiSubtitleProgress = SubtitleAIProgress(stage: "Translating subtitles…", fraction: 0.0)
+                }
+                finalCues = try await SubtitleAIService.translateCues(
+                    transcribedCues,
+                    from: sourceLangCode,
+                    to: targetLang,
+                    existingSession: translationSession
+                ) { [weak self] pct in
+                    guard let strongSelf = self else { return }
+                    strongSelf.updateUI {
+                        strongSelf.aiSubtitleProgress = SubtitleAIProgress(stage: "Translating subtitles…", fraction: pct)
+                    }
+                }
+                finalLang = targetLang
+                labelText = "AI (\(Locale.current.localizedString(forIdentifier: targetLang) ?? targetLang))"
+            }
+
+            engine.setGeneratedCues(finalCues)
+            var savedURL: URL?
+            if saveSRT {
+                savedURL = SubtitleAIService.saveSRT(cues: finalCues, nextTo: mediaURL, languageCode: finalLang)
+            }
+
+            let resolvedURL = savedURL
+            let resolvedLabel = labelText
+            updateUI {
+                self.selectedSubtitleTrackID = -1
+                self.externalSubtitleURL = resolvedURL
+                self.generatedSubtitleLabel = resolvedLabel
+                self.aiSubtitleProgress = nil
+                self.refreshDiscoveredExternalSubtitles(for: mediaURL)
+                onCompleted?(.success(resolvedLabel))
+            }
+        } catch is CancellationError {
+            updateUI {
+                self.aiSubtitleProgress = nil
+            }
+        } catch {
+            let err = error
+            updateUI {
+                self.aiSubtitleProgress = nil
+                self.aiSubtitleError = err.localizedDescription
+                onCompleted?(.failure(err))
+            }
+        }
+    }
+
+    public func translateActiveSubtitles(
+        to targetLanguageID: String,
+        sourceLanguageID: String? = nil,
+        saveSRT: Bool = true,
+        onCompleted: (@Sendable (Result<String, Error>) -> Void)? = nil
+    ) {
+        cancelAISubtitles()
+        let task = Task.detached(priority: .userInitiated) { [weak self] in
+            guard let self else { return }
+            await self.performTranslateActiveSubtitles(
+                to: targetLanguageID,
+                sourceLanguageID: sourceLanguageID,
+                saveSRT: saveSRT,
+                translationSession: nil,
+                onCompleted: onCompleted
+            )
+        }
+        aiTask = task
+    }
+
+    public func performTranslateActiveSubtitles(
+        to targetLanguageID: String,
+        sourceLanguageID: String? = nil,
+        saveSRT: Bool = true,
+        translationSession: AnyObject? = nil,
+        onCompleted: (@Sendable (Result<String, Error>) -> Void)? = nil
+    ) async {
+        guard let meta = metadata else { return }
+        let mediaURL = meta.url
+        let subIdx = selectedSubtitleTrackID
+        let existingCues = subtitleEngine.currentTextCues()
+
+        let inferredSource = sourceLanguageID
+            ?? meta.subtitleTracks.first(where: { $0.id == subIdx })?.language
+            ?? "en"
+
+        updateUI {
+            self.aiSubtitleError = nil
+            self.aiSubtitleProgress = SubtitleAIProgress(stage: "Preparing subtitles…", fraction: nil)
+        }
+
+        let engine = subtitleEngine
+        do {
+            let sourceCues: [SubtitleCue]
+            if !existingCues.isEmpty {
+                sourceCues = existingCues
+            } else {
+                sourceCues = SubtitleEngine.extractAllTextCues(from: mediaURL, streamIndex: subIdx)
+            }
+
+            guard !sourceCues.isEmpty else {
+                throw SubtitleAIError.emptyTranscription
+            }
+
+            updateUI {
+                self.aiSubtitleProgress = SubtitleAIProgress(stage: "Translating subtitles…", fraction: 0.0)
+            }
+
+            let translated = try await SubtitleAIService.translateCues(
+                sourceCues,
+                from: inferredSource,
+                to: targetLanguageID,
+                existingSession: translationSession
+            ) { [weak self] pct in
+                guard let strongSelf = self else { return }
+                strongSelf.updateUI {
+                    strongSelf.aiSubtitleProgress = SubtitleAIProgress(stage: "Translating subtitles…", fraction: pct)
+                }
+            }
+
+            engine.setGeneratedCues(translated)
+            let savedURL = saveSRT
+                ? SubtitleAIService.saveSRT(cues: translated, nextTo: mediaURL, languageCode: targetLanguageID)
+                : nil
+            let labelText = "Translated (\(Locale.current.localizedString(forIdentifier: targetLanguageID) ?? targetLanguageID))"
+
+            updateUI {
+                self.selectedSubtitleTrackID = -1
+                self.externalSubtitleURL = savedURL
+                self.generatedSubtitleLabel = labelText
+                self.aiSubtitleProgress = nil
+                self.refreshDiscoveredExternalSubtitles(for: mediaURL)
+                onCompleted?(.success(labelText))
+            }
+        } catch is CancellationError {
+            updateUI {
+                self.aiSubtitleProgress = nil
+            }
+        } catch {
+            let err = error
+            updateUI {
+                self.aiSubtitleProgress = nil
+                self.aiSubtitleError = err.localizedDescription
+                onCompleted?(.failure(err))
+            }
+        }
+    }
+
+    public func setScalingMode(_ mode: VideoScalingMode) {
+        updateUI { self.scalingMode = mode }
+        if let frame = getLastPresentedFrame() {
+            onFrameNeedsImmediateDisplay?(frame)
+        }
+    }
+
+    public func setAspectRatioMode(_ mode: VideoAspectRatioMode) {
+        updateUI { self.aspectRatioMode = mode }
+        persistPlaybackProgress()
+        if let frame = getLastPresentedFrame() {
+            onFrameNeedsImmediateDisplay?(frame)
+        }
+    }
+
+    @discardableResult
+    public func cycleAspectRatioMode() -> VideoAspectRatioMode {
+        let all = VideoAspectRatioMode.allCases
+        let next: VideoAspectRatioMode
+        if let idx = all.firstIndex(of: aspectRatioMode) {
+            next = all[(idx + 1) % all.count]
+        } else {
+            next = .original
+        }
+        setAspectRatioMode(next)
+        return next
+    }
+
+    public func setSubtitleScale(_ scale: Float) {
+        let clamped = max(0.7, min(1.6, scale))
+        updateUI { self.subtitleScale = clamped }
+        if let frame = getLastPresentedFrame() {
+            onFrameNeedsImmediateDisplay?(frame)
+        }
+    }
+
+    public func setSubtitleFontStyle(_ style: SubtitleFontStyle) {
+        UserDefaults.standard.set(style.rawValue, forKey: "luma.subtitleFontStyle")
+        updateUI { self.subtitleFontStyle = style }
+        if let frame = getLastPresentedFrame() {
+            onFrameNeedsImmediateDisplay?(frame)
+        }
+    }
+
+    public func setSubtitleBackgroundStyle(_ style: SubtitleBackgroundStyle) {
+        UserDefaults.standard.set(style.rawValue, forKey: "luma.subtitleBackgroundStyle")
+        updateUI { self.subtitleBackgroundStyle = style }
+        if let frame = getLastPresentedFrame() {
+            onFrameNeedsImmediateDisplay?(frame)
+        }
+    }
+
+    public func adjustSubtitleDelay(_ deltaSeconds: TimeInterval) {
+        updateUI { self.subtitleDelay += deltaSeconds }
+        if let frame = getLastPresentedFrame() {
+            onFrameNeedsImmediateDisplay?(frame)
+        }
+    }
+
+    public func resetSubtitleDelay() {
+        updateUI { self.subtitleDelay = 0.0 }
+        if let frame = getLastPresentedFrame() {
+            onFrameNeedsImmediateDisplay?(frame)
+        }
+    }
+
+    public func jumpToChapter(_ chapter: ChapterInfo) {
+        seek(to: chapter.startTime)
+    }
+
+    public func nextChapter() {
+        guard let chapters = metadata?.chapters, !chapters.isEmpty else { return }
+        let t = clock.currentMediaTime()
+        if let next = chapters.first(where: { $0.startTime > t + 0.2 }) {
+            seek(to: next.startTime)
+        }
+    }
+
+    public func previousChapter() {
+        guard let chapters = metadata?.chapters, !chapters.isEmpty else { return }
+        let t = clock.currentMediaTime()
+        if let prev = chapters.last(where: { $0.startTime < t - 2.0 }) {
+            seek(to: prev.startTime)
+        } else if let first = chapters.first {
+            seek(to: first.startTime)
+        }
+    }
+
+    public func chapter(at time: TimeInterval) -> ChapterInfo? {
+        guard let chapters = metadata?.chapters else { return nil }
+        return chapter(at: time, in: chapters)
+    }
+
+    public func requestHoverThumbnail(
+        at seconds: TimeInterval,
+        completion: @escaping @Sendable (TimeInterval, NSImage?) -> Void
+    ) {
+        guard hasVideoStream else {
+            completion(seconds, nil)
+            return
+        }
+        thumbnailGenerator.requestThumbnail(at: seconds, completion: completion)
+    }
+
+    public func updateDisplayEDRHeadroom(_ headroom: Float) {
+        let clamped = max(1.0, headroom)
+        guard abs(currentEDRHeadroom - clamped) > 0.01 else { return }
+        currentEDRHeadroom = clamped
+    }
+
+    /// Called on every display link tick by MetalVideoView to pick the exact frame to present.
+    public func frameForPresentation(atHostTime hostTime: CFTimeInterval) -> DecodedVideoFrame? {
+        guard hasVideoStream else { return nil }
+
+        if clock.isPaused {
+            if getLastPresentedFrame() == nil, let initial = videoDecoder.frameQueue.popIfAvailable() {
+                setLastPresentedFrame(initial)
+            }
+            return getLastPresentedFrame()
+        }
+
+        if hasAudioStream, let audioPTS = audioEngine.currentAudioClockPTS() {
+            clock.syncToAudioClock(audioPTS: audioPTS + audioDelay, hostTime: hostTime)
+        }
+
+        let targetPTS = clock.currentMediaTime(atHostTime: hostTime)
+
+        if let a = loopStart, let b = loopEnd, targetPTS >= b, (hostTime - lastLoopSeekHostTime) > 0.35 {
+            lastLoopSeekHostTime = hostTime
+            DispatchQueue.main.async { [weak self] in
+                self?.seek(to: a)
+            }
+        }
+        var frameToShow = getLastPresentedFrame()
+        var presentedNewFrame = false
+
+        while let candidate = videoDecoder.frameQueue.peek() {
+            let delta = candidate.pts - targetPTS
+            if delta > 0.012 {
+                // Next frame belongs in the future; hold current frame.
+                break
+            }
+
+            guard let popped = videoDecoder.frameQueue.popIfAvailable() else { break }
+
+            // Drop overdue frame if another frame is already queued and closer/current.
+            if delta < -0.045, let nextAfter = videoDecoder.frameQueue.peek(), nextAfter.pts <= targetPTS + 0.012 {
+                droppedFrameCount += 1
+                continue
+            }
+
+            frameToShow = popped
+            setLastPresentedFrame(popped)
+            lastAVSyncOffsetMs = (popped.pts - targetPTS) * 1000.0
+            presentedNewFrame = true
+        }
+
+        if presentedNewFrame {
+            presentedFrameCounter += 1
+            let elapsed = hostTime - fpsWindowStart
+            if elapsed >= 0.5 {
+                measuredRenderedFPS = Double(presentedFrameCounter) / elapsed
+                presentedFrameCounter = 0
+                fpsWindowStart = hostTime
+            }
+        }
+
+        if videoDecoder.frameQueue.reachedEOF && state == .playing {
+            let audioDrained = !hasAudioStream || audioRingBuffer.availableToReadFrames == 0
+            if audioDrained && (duration <= 0 || targetPTS >= duration - 0.15) {
+                clock.setPaused(true, hostTime: hostTime)
+                audioEngine.pause()
+                updateSleepAssertion(preventSleep: false)
+                let endedCallback = onPlaybackEnded
+                updateUI {
+                    self.state = .ended
+                    if self.duration > 0 { self.currentTime = self.duration }
+                    endedCallback?()
+                }
+            }
+        }
+
+        return frameToShow
+    }
+
+    public func currentSubtitleCueForRender() -> SubtitleCue? {
+        let t = clock.currentMediaTime()
+        return subtitleEngine.activeCue(at: t, delay: subtitleDelay)
+    }
+
+    private func startUITimer() {
+        stopUITimer()
+        let timer = Timer(timeInterval: 0.1, repeats: true) { [weak self] _ in
+            self?.refreshUIState()
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        uiRefreshTimer = timer
+    }
+
+    private func stopUITimer() {
+        uiRefreshTimer?.invalidate()
+        uiRefreshTimer = nil
+    }
+
+    private func refreshUIState() {
+        let nowPTS = clock.currentMediaTime()
+        let cue = subtitleEngine.activeCue(at: nowPTS, delay: subtitleDelay)
+        let frame = getLastPresentedFrame()
+        let chapterNow = metadata.flatMap { chapter(at: nowPTS, in: $0.chapters) }
+        let newStats = PlaybackStats(
+            videoCodec: currentVideoCodecName,
+            audioCodec: currentAudioCodecName,
+            isHardwareDecode: frame?.isHardware ?? videoDecoder.usingHardwareDecode,
+            width: frame?.width ?? metadata?.videoTracks.first?.width ?? 0,
+            height: frame?.height ?? metadata?.videoTracks.first?.height ?? 0,
+            sourceFPS: currentSourceFPS,
+            renderedFPS: measuredRenderedFPS,
+            droppedFrames: droppedFrameCount,
+            bitDepth: frame?.bitDepth ?? 8,
+            colorDescription: frame?.colorInfo.summaryLabel ?? "BT.709 / SDR",
+            isHDR: frame?.colorInfo.isHDR ?? false,
+            edrHeadroom: currentEDRHeadroom,
+            avSyncOffsetMs: lastAVSyncOffsetMs
+        )
+
+        let clampedTime = duration > 0 ? min(duration, nowPTS) : nowPTS
+        if abs(currentTime - clampedTime) >= 0.04 || (clampedTime == 0 && currentTime != 0) {
+            currentTime = clampedTime
+        }
+        if activeSubtitleCue != cue {
+            activeSubtitleCue = cue
+        }
+        if currentChapter != chapterNow {
+            currentChapter = chapterNow
+        }
+        if stats != newStats {
+            stats = newStats
+        }
+
+        let nowHost = CACurrentMediaTime()
+        if state == .playing, (nowHost - lastHistorySaveTime) >= 5.0 {
+            lastHistorySaveTime = nowHost
+            persistPlaybackProgress()
+        }
+    }
+
+    private func performSeek(to targetSeconds: TimeInterval, tolerance: TimeInterval) {
+        _ = demuxer.requestSeek(to: targetSeconds) { [weak self] committedTarget, newEpoch in
+            guard let self else { return }
+            self.videoDecoder.flushForSeek(newEpoch: newEpoch, discardUntil: committedTarget, tolerance: tolerance)
+            self.audioDecoder.flushForSeek(newEpoch: newEpoch, discardUntil: committedTarget)
+            self.subtitleEngine.flushForSeek(newEpoch: newEpoch)
+        }
+    }
+
+    private func bumpOpenGeneration() -> UInt64 {
+        frameStateLock.lock()
+        openGeneration &+= 1
+        let gen = openGeneration
+        frameStateLock.unlock()
+        return gen
+    }
+
+    private func isCurrentOpenGeneration(_ gen: UInt64) -> Bool {
+        frameStateLock.lock()
+        let matches = (openGeneration == gen)
+        frameStateLock.unlock()
+        return matches
+    }
+
+    private func persistPlaybackProgress() {
+        guard let meta = metadata else { return }
+        let pos = clock.currentMediaTime()
+        historyStore.saveProgress(
+            for: meta.url,
+            position: pos,
+            duration: meta.duration,
+            audioTrackID: selectedAudioTrackID,
+            subtitleTrackID: selectedSubtitleTrackID,
+            scalingMode: scalingMode,
+            aspectRatio: aspectRatioMode,
+            flushImmediately: false
+        )
+    }
+
+    private func chapter(at time: TimeInterval, in chapters: [ChapterInfo]) -> ChapterInfo? {
+        chapters.last(where: { time >= $0.startTime })
+    }
+
+    private func loadMatchingDirectExternalSubtitle(for videoURL: URL) {
+        guard videoURL.isFileURL else { return }
+
+        let baseURL = videoURL.deletingPathExtension()
+        let preferred = [
+            baseURL.appendingPathExtension("srt"),
+            baseURL.appendingPathExtension("vtt"),
+            baseURL.appendingPathExtension("en.srt"),
+            baseURL.appendingPathExtension("en.vtt")
+        ]
+        for candidate in preferred where FileManager.default.fileExists(atPath: candidate.path) {
+            if (try? subtitleEngine.loadExternalFile(at: candidate)) != nil {
+                updateUI { self.externalSubtitleURL = candidate }
+                return
+            }
+        }
+    }
+
+    private func scheduleAsyncExternalSubtitleDiscovery(for videoURL: URL, generation: UInt64) {
+        guard videoURL.isFileURL else {
+            updateUI { self.externalSubtitleTracks = [] }
+            return
+        }
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            guard let self, self.isCurrentOpenGeneration(generation) else { return }
+            let discovered = self.discoverExternalSubtitles(for: videoURL)
+            guard self.isCurrentOpenGeneration(generation) else { return }
+            self.updateUI {
+                guard self.isCurrentOpenGeneration(generation) else { return }
+                self.externalSubtitleTracks = discovered
+            }
+        }
+    }
+
+    private func refreshDiscoveredExternalSubtitles(for videoURL: URL) {
+        externalSubtitleTracks = discoverExternalSubtitles(for: videoURL)
+    }
+
+    private func discoverExternalSubtitles(for videoURL: URL) -> [ExternalSubtitleOption] {
+        guard videoURL.isFileURL else { return [] }
+        let dir = videoURL.deletingLastPathComponent()
+        let stem = videoURL.deletingPathExtension().lastPathComponent
+        let searchDirs = [
+            dir,
+            dir.appendingPathComponent("Subs", isDirectory: true),
+            dir.appendingPathComponent("Subtitles", isDirectory: true)
+        ]
+
+        var options: [ExternalSubtitleOption] = []
+        var seenPaths = Set<String>()
+        let subExts: Set<String> = ["srt", "vtt"]
+
+        for folder in searchDirs {
+            let files = (try? FileManager.default.contentsOfDirectory(
+                at: folder,
+                includingPropertiesForKeys: nil,
+                options: [.skipsHiddenFiles]
+            )) ?? []
+
+            for file in files {
+                let ext = file.pathExtension.lowercased()
+                guard subExts.contains(ext) else { continue }
+                let fileName = file.deletingPathExtension().lastPathComponent
+                let matchesStem = (fileName == stem) || fileName.hasPrefix(stem + ".") || folder != dir
+                guard matchesStem else { continue }
+
+                let stdPath = file.standardizedFileURL.path
+                if seenPaths.contains(stdPath) { continue }
+                seenPaths.insert(stdPath)
+
+                let label: String
+                if fileName == stem {
+                    label = "Default (\(ext.uppercased()))"
+                } else if fileName.hasPrefix(stem + ".") {
+                    let suffix = String(fileName.dropFirst(stem.count + 1))
+                    let localized = Locale.current.localizedString(forIdentifier: suffix) ?? suffix.uppercased()
+                    label = "\(localized) (\(ext.uppercased()))"
+                } else {
+                    label = file.lastPathComponent
+                }
+                options.append(ExternalSubtitleOption(url: file, displayName: label))
+            }
+        }
+
+        return options.sorted { $0.displayName.localizedCaseInsensitiveCompare($1.displayName) == .orderedAscending }
+    }
+
+    private func getLastPresentedFrame() -> DecodedVideoFrame? {
+        frameStateLock.lock()
+        defer { frameStateLock.unlock() }
+        return lastPresentedFrame
+    }
+
+    private func setLastPresentedFrame(_ frame: DecodedVideoFrame?) {
+        frameStateLock.lock()
+        lastPresentedFrame = frame
+        frameStateLock.unlock()
+    }
+
+    private func updateSleepAssertion(preventSleep: Bool) {
+        if preventSleep {
+            guard !hasSleepAssertion else { return }
+            var id: IOPMAssertionID = 0
+            let reason = "Luma is playing video" as CFString
+            let res = IOPMAssertionCreateWithName(
+                kIOPMAssertionTypePreventUserIdleDisplaySleep as CFString,
+                IOPMAssertionLevel(kIOPMAssertionLevelOn),
+                reason,
+                &id
+            )
+            if res == kIOReturnSuccess {
+                sleepAssertionID = id
+                hasSleepAssertion = true
+            }
+        } else if hasSleepAssertion {
+            IOPMAssertionRelease(sleepAssertionID)
+            sleepAssertionID = 0
+            hasSleepAssertion = false
+        }
+    }
+
+    private func updateUI(_ block: @escaping @Sendable () -> Void) {
+        let wrapped: @Sendable () -> Void = { [weak self] in
+            let previousState = self?.state
+            block()
+            if let self, self.state != previousState {
+                self.onPlaybackStateChanged?(self.state)
+            }
+        }
+        if Thread.isMainThread {
+            wrapped()
+        } else {
+            DispatchQueue.main.async(execute: wrapped)
+        }
+    }
+}

@@ -1,0 +1,141 @@
+name: Luma
+options:
+  bundleIdPrefix: com.luma.player
+  deploymentTarget:
+    macOS: "14.0"
+  createIntermediateGroups: true
+  defaultConfig: Debug
+
+settings:
+  base:
+    ARCHS: arm64
+    ONLY_ACTIVE_ARCH: YES
+    SWIFT_VERSION: "6.0"
+    MACOSX_DEPLOYMENT_TARGET: "14.0"
+    CODE_SIGN_IDENTITY: "-"
+    CODE_SIGN_STYLE: Manual
+    ENABLE_APP_SANDBOX: NO
+    ENABLE_HARDENED_RUNTIME: NO
+    HEADER_SEARCH_PATHS:
+      - $(inherited)
+      - $(SRCROOT)/Sources/LumaCore/CFFmpeg/include
+      - /opt/homebrew/opt/ffmpeg/include
+    SWIFT_INCLUDE_PATHS:
+      - $(inherited)
+      - $(SRCROOT)/Sources/LumaCore/CFFmpeg/include
+
+targets:
+  LumaCore:
+    type: framework
+    platform: macOS
+    sources:
+      - path: Sources/LumaCore
+        excludes:
+          - "CFFmpeg/include/module.modulemap"
+          - "Metal/Shaders.msl"
+      - path: Sources/LumaCore/Metal/Shaders.msl
+        buildPhase: resources
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.luma.player.core
+        GENERATE_INFOPLIST_FILE: YES
+        DEFINES_MODULE: YES
+        SKIP_INSTALL: YES
+        INSTALL_PATH: "@rpath"
+        HEADER_SEARCH_PATHS:
+          - $(inherited)
+          - $(SRCROOT)/Sources/LumaCore/CFFmpeg/include
+          - /opt/homebrew/opt/ffmpeg/include
+        SWIFT_INCLUDE_PATHS:
+          - $(inherited)
+          - $(SRCROOT)/Sources/LumaCore/CFFmpeg/include
+        LIBRARY_SEARCH_PATHS:
+          - $(inherited)
+          - /opt/homebrew/opt/ffmpeg/lib
+        OTHER_LDFLAGS:
+          - $(inherited)
+          - -lavformat
+          - -lavcodec
+          - -lavutil
+          - -lswresample
+          - -lswscale
+        LD_RUNPATH_SEARCH_PATHS:
+          - $(inherited)
+          - "@executable_path/../Frameworks"
+          - "@loader_path/Frameworks"
+          - /opt/homebrew/opt/ffmpeg/lib
+        CLANG_ALLOW_NON_MODULAR_INCLUDES_IN_FRAMEWORK_MODULES: YES
+    dependencies:
+      - sdk: Metal.framework
+      - sdk: MetalKit.framework
+      - sdk: QuartzCore.framework
+      - sdk: AVFoundation.framework
+      - sdk: CoreAudio.framework
+      - sdk: AudioToolbox.framework
+      - sdk: VideoToolbox.framework
+      - sdk: CoreVideo.framework
+      - sdk: CoreMedia.framework
+      - sdk: CoreText.framework
+      - sdk: AppKit.framework
+      - sdk: IOKit.framework
+      - sdk: Speech.framework
+        weak: true
+      - sdk: Translation.framework
+        weak: true
+
+  Luma:
+    type: application
+    platform: macOS
+    sources:
+      - path: Sources/LumaApp
+        excludes:
+          - "Resources/**"
+      - path: Sources/LumaApp/Resources/Assets.xcassets
+        buildPhase: resources
+    settings:
+      base:
+        PRODUCT_NAME: Luma
+        PRODUCT_BUNDLE_IDENTIFIER: com.luma.player.app
+        INFOPLIST_FILE: Sources/LumaApp/Info.plist
+        GENERATE_INFOPLIST_FILE: NO
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ASSETCATALOG_COMPILER_INCLUDE_ALL_APPICON_ASSETS: YES
+        LD_RUNPATH_SEARCH_PATHS:
+          - $(inherited)
+          - "@executable_path/../Frameworks"
+          - /opt/homebrew/opt/ffmpeg/lib
+    dependencies:
+      - target: LumaCore
+        embed: true
+
+  LumaCoreTests:
+    type: bundle.unit-test
+    platform: macOS
+    sources:
+      - path: Tests/LumaCoreTests
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.luma.player.core.tests
+        GENERATE_INFOPLIST_FILE: YES
+        LD_RUNPATH_SEARCH_PATHS:
+          - $(inherited)
+          - "@loader_path/../Frameworks"
+          - "@executable_path/../Frameworks"
+          - /opt/homebrew/opt/ffmpeg/lib
+    dependencies:
+      - target: LumaCore
+
+schemes:
+  Luma:
+    build:
+      targets:
+        LumaCore: all
+        Luma: all
+        LumaCoreTests: [test]
+    run:
+      config: Debug
+      executable: Luma
+    test:
+      config: Debug
+      targets:
+        - LumaCoreTests

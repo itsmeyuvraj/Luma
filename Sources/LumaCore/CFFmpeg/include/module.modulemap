@@ -1,0 +1,4 @@
+module CFFmpeg [system] {
+    header "FFmpegShim.h"
+    export *
+}
