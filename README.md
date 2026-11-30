@@ -22,7 +22,14 @@ open dist/Luma.app
 Drag the app to your `/Applications` folder.
 
 ### Homebrew (optional)
-If you maintain a Tap, you can add a formula that pulls the latest release.
+If you want to install Luma via Homebrew, add the tap and install the formula:
+
+```bash
+brew tap itsmeyuvraj/homebrew-tap   # adds the tap containing the formula
+brew install luma                    # installs the pre‑built Luma.app bundle
+```
+
+The formula `luma.rb` fetches the pre‑built `Luma-<version>.zip` from the tap repository and installs the app to `$(brew --prefix)/opt/luma/Luma.app`.
 
 ## Building from Source
 #### Prerequisites
