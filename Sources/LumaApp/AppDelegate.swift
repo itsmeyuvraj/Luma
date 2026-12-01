@@ -5,6 +5,8 @@ import LumaCore
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenuItemValidation {
     private var windowController: PlayerWindowController?
+    private var pendingOpenURLs: [URL] = []
+    private var hasFinishedLaunching = false
     private lazy var shortcutsController = KeyboardShortcutsWindowController()
 
     private var openRecentMenu: NSMenu?
@@ -20,9 +22,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
     static func main() {
         let app = NSApplication.shared
         let delegate = AppDelegate()
-        app.delegate = delegate
-        app.setActivationPolicy(.regular)
-        app.run()
+        withExtendedLifetime(delegate) {
+            app.delegate = delegate
+            app.setActivationPolicy(.regular)
+            app.run()
+        }
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -33,21 +37,53 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
             self?.showKeyboardShortcutsMenuAction(nil)
         }
         self.windowController = controller
-        controller.showWindow(nil)
-        NSApp.activate(ignoringOtherApps: true)
+        self.hasFinishedLaunching = true
+        presentPlayerWindow(controller)
 
-        let args = CommandLine.arguments.dropFirst()
-        if let fileArg = args.first(where: { !$0.hasPrefix("-") }) {
-            let url = URL(fileURLWithPath: fileArg)
-            if FileManager.default.fileExists(atPath: url.path) {
-                controller.openMedia(url: url)
+        if !pendingOpenURLs.isEmpty {
+            let urls = pendingOpenURLs
+            pendingOpenURLs.removeAll()
+            controller.openMedia(urls: urls)
+        } else {
+            let cliURLs = Self.extractLaunchFileURLs(from: CommandLine.arguments)
+            if !cliURLs.isEmpty {
+                controller.openMedia(urls: cliURLs)
             }
         }
     }
 
     func application(_ application: NSApplication, open urls: [URL]) {
         guard !urls.isEmpty else { return }
-        windowController?.openMedia(urls: urls)
+        // LaunchServices often delivers openURLs between willFinishLaunching and didFinishLaunching.
+        guard hasFinishedLaunching, let controller = windowController else {
+            pendingOpenURLs.append(contentsOf: urls)
+            return
+        }
+        presentPlayerWindow(controller)
+        controller.openMedia(urls: urls)
+    }
+
+    private func presentPlayerWindow(_ controller: PlayerWindowController) {
+        if let window = controller.window, window.isMiniaturized {
+            window.deminiaturize(nil)
+        }
+        controller.showWindow(nil)
+        controller.window?.makeKeyAndOrderFront(nil)
+        NSApp.unhide(nil)
+        NSApp.activate(ignoringOtherApps: true)
+    }
+
+    private static func extractLaunchFileURLs(from arguments: [String]) -> [URL] {
+        arguments.dropFirst().compactMap { arg -> URL? in
+            guard !arg.hasPrefix("-") else { return nil }
+            let url = URL(fileURLWithPath: arg)
+            var isDirectory: ObjCBool = false
+            guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory),
+                  !isDirectory.boolValue else {
+                return nil
+            }
+            return url
+        }
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
