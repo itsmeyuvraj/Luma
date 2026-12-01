@@ -21,22 +21,26 @@ open dist/Luma.app
 ```
 Drag the app to your `/Applications` folder.
 
-### Homebrew (optional)
-If you want to install Luma via Homebrew, add the tap and install the formula:
+### Homebrew (Cask)
+Install the standalone `/Applications/Luma.app` bundle directly via the tap (macOS 14+ / Apple Silicon):
 
 ```bash
-brew tap itsmeyuvraj/homebrew-tap   # adds the tap containing the formula
-brew install luma                    # installs the pre‑built Luma.app bundle
+brew tap itsmeyuvraj/tap
+brew install luma
 ```
 
-The formula `luma.rb` fetches the pre‑built `Luma-<version>.zip` from the tap repository and installs the app to `$(brew --prefix)/opt/luma/Luma.app`.
+Or in a single command without running `brew tap` separately:
+
+```bash
+brew install itsmeyuvraj/tap/luma
+```
 
 ## Building from Source
 #### Prerequisites
-- Xcode 15+ (or the Xcode command‑line tools)
+- macOS 14+ (Apple Silicon / `arm64`)
+- Xcode 16+ (Swift 6.0)
 - `xcodegen` (for project generation)
-- `swift` version 5.9 or later
-- `git` with SSH access configured for `git@github.com:itsmeyuvraj/Luma.git`
+- Homebrew `ffmpeg` (`brew install ffmpeg`)
 
 #### Steps
 ```bash
@@ -47,13 +51,13 @@ cd Luma
 # Generate the Xcode project (if needed)
 xcodegen generate
 
-# Build the Release configuration
-xcodebuild -scheme Luma -configuration Release clean build
-
-# Package the standalone app
-./scripts/bundle_standalone.sh
+# Build Release and package the standalone app
+DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer xcodebuild \
+  -project Luma.xcodeproj -scheme Luma -configuration Release \
+  -derivedDataPath .build/DerivedData build
+./Scripts/bundle_standalone.sh
 ```
-The resulting `.app` bundle will be placed in `dist/`.
+The resulting `.app` bundle will be placed in `dist/Luma.app`. You can also generate a verified zip archive for Homebrew Cask distribution with `./Scripts/package_cask.sh 1.0.1`.
 
 ## Usage
 - Launch **Luma** from the Applications folder or via the command line:
