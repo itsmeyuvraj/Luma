@@ -25,6 +25,16 @@ cp -R "$APP_SRC" "$OUT_APP"
 DEPS_DIR="$OUT_APP/Contents/Frameworks/Deps"
 mkdir -p "$DEPS_DIR"
 
+RESOURCES_DIR="$OUT_APP/Contents/Resources"
+mkdir -p "$RESOURCES_DIR"
+for legal_file in LICENSE THIRD_PARTY_LICENSES.md; do
+  if [[ ! -f "$ROOT_DIR/$legal_file" ]]; then
+    echo "ERROR: Missing required distribution file: $ROOT_DIR/$legal_file" >&2
+    exit 1
+  fi
+  cp -f "$ROOT_DIR/$legal_file" "$RESOURCES_DIR/$legal_file"
+done
+
 python3 - "$OUT_APP" "$DEPS_DIR" << 'PYEOF'
 import glob
 import os

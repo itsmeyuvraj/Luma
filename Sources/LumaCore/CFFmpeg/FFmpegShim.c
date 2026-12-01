@@ -92,6 +92,7 @@ static int open_decoder_common(
     AVStream *stream,
     int allow_hw,
     int is_video,
+    int max_threads,
     AVCodecContext **out_ctx,
     int *out_is_hw,
     char *err_buf,
@@ -127,7 +128,6 @@ static int open_decoder_common(
     }
 
     ctx->pkt_timebase = stream->time_base;
-    ctx->thread_count = 0;
 
     int hw_enabled = 0;
     if (is_video && allow_hw && codec_supports_videotoolbox(codec)) {
@@ -139,11 +139,22 @@ static int open_decoder_common(
         }
     }
 
+    if (is_video) {
+        if (hw_enabled) {
+            // VideoToolbox decodes asynchronously in hardware; single-threaded parsing avoids unused per-thread SW frame DPBs (~120 MB saved on 4K).
+            ctx->thread_count = 1;
+        } else {
+            ctx->thread_count = (max_threads > 0) ? max_threads : 4;
+        }
+    } else {
+        ctx->thread_count = 0;
+    }
+
     ret = avcodec_open2(ctx, codec, NULL);
     if (ret < 0 && hw_enabled) {
         // Retry in software mode if VideoToolbox refuses the stream configuration.
         avcodec_free_context(&ctx);
-        return open_decoder_common(stream, 0, is_video, out_ctx, out_is_hw, err_buf, err_len);
+        return open_decoder_common(stream, 0, is_video, max_threads, out_ctx, out_is_hw, err_buf, err_len);
     }
 
     if (ret < 0) {
@@ -159,6 +170,18 @@ static int open_decoder_common(
     return 0;
 }
 
+int ff_open_video_decoder_with_threads(
+    AVStream *stream,
+    int allow_hw,
+    int max_threads,
+    AVCodecContext **out_ctx,
+    int *out_is_hw,
+    char *err_buf,
+    size_t err_len
+) {
+    return open_decoder_common(stream, allow_hw, 1, max_threads, out_ctx, out_is_hw, err_buf, err_len);
+}
+
 int ff_open_video_decoder(
     AVStream *stream,
     int allow_hw,
@@ -167,7 +190,7 @@ int ff_open_video_decoder(
     char *err_buf,
     size_t err_len
 ) {
-    return open_decoder_common(stream, allow_hw, 1, out_ctx, out_is_hw, err_buf, err_len);
+    return open_decoder_common(stream, allow_hw, 1, 0, out_ctx, out_is_hw, err_buf, err_len);
 }
 
 int ff_open_audio_decoder(
@@ -176,7 +199,7 @@ int ff_open_audio_decoder(
     char *err_buf,
     size_t err_len
 ) {
-    return open_decoder_common(stream, 0, 0, out_ctx, NULL, err_buf, err_len);
+    return open_decoder_common(stream, 0, 0, 0, out_ctx, NULL, err_buf, err_len);
 }
 
 int ff_open_subtitle_decoder(
@@ -185,7 +208,7 @@ int ff_open_subtitle_decoder(
     char *err_buf,
     size_t err_len
 ) {
-    return open_decoder_common(stream, 0, 0, out_ctx, NULL, err_buf, err_len);
+    return open_decoder_common(stream, 0, 0, 0, out_ctx, NULL, err_buf, err_len);
 }
 
 int ff_frame_is_videotoolbox(const AVFrame *frame) {

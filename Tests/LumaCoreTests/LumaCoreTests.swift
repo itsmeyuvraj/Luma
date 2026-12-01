@@ -1722,6 +1722,23 @@ final class LumaCoreTests: XCTestCase {
 
         audio.resetForSeek()
         XCTAssertEqual(audio.currentRate, 2.0, accuracy: 1e-6)
+
+        // Verify AUHAL device rebinding across real CoreAudio output devices without mutating global default output.
+        let outputs = AudioEngine.availableOutputDevices()
+        if outputs.count >= 2, let initialDefault = AudioEngine.systemDefaultOutputDeviceID(),
+           let alternate = outputs.first(where: { $0.id != initialDefault && !$0.name.contains("CADefaultDeviceAggregate") }) {
+            audio.setMuted(true)
+            audio.start()
+            RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.15))
+            audio.setOutputDevice(alternate.id)
+            RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.25))
+            XCTAssertEqual(audio.activeOutputDeviceID, alternate.id)
+            XCTAssertGreaterThan(audio.activeOutputSampleRate, 0)
+
+            audio.setOutputDevice(nil)
+            RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.25))
+            XCTAssertEqual(audio.activeOutputDeviceID, initialDefault)
+        }
         audio.stop()
     }
 

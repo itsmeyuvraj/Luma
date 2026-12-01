@@ -18,7 +18,7 @@ public final class ThumbnailGenerator: @unchecked Sendable {
 
     private var cache: [Int: NSImage] = [:]
     private var cacheOrder: [Int] = []
-    private let maxCacheEntries = 140
+    private let maxCacheEntries = 64
     private let bucketSeconds: Double = 1.0
 
     private var currentGeneration: UInt64 = 0
@@ -152,8 +152,8 @@ public final class ThumbnailGenerator: @unchecked Sendable {
         var decCtx: UnsafeMutablePointer<AVCodecContext>?
         var isHW: Int32 = 0
         var errBuf = [CChar](repeating: 0, count: 256)
-        // Software decode with fast keyframe seeking avoids VideoToolbox session churn for scrub previews.
-        let decRet = ff_open_video_decoder(stream, 0, &decCtx, &isHW, &errBuf, errBuf.count)
+        // Single-threaded software keyframe decode avoids VideoToolbox session churn and multi-thread DPB memory bloat.
+        let decRet = ff_open_video_decoder_with_threads(stream, 0, 1, &decCtx, &isHW, &errBuf, errBuf.count)
         guard decRet >= 0, let openedDec = decCtx else {
             avformat_close_input(&fmtCtx)
             return

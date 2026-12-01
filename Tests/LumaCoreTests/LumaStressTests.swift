@@ -10,6 +10,9 @@ import XCTest
 
 final class LumaStressTests: XCTestCase {
     private static let ffmpegPath = "/opt/homebrew/bin/ffmpeg"
+    private static var isAddressSanitizerActive: Bool {
+        dlsym(UnsafeMutableRawPointer(bitPattern: -2), "__asan_init") != nil
+    }
 
     private var savedVolume: Any?
     private var savedMuted: Any?
@@ -1089,5 +1092,245 @@ final class LumaStressTests: XCTestCase {
 
         wait(for: [stopPump, endedExp], timeout: 7.0)
         XCTAssertEqual(session.state, .ended)
+    }
+
+    // MARK: - 10. 4K HDR10 Memory, Shader Cost, and Sync Profiling
+
+    func test4KHDR10ProfilingMetrics() throws {
+        try requireFFmpeg()
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let hdr4KURL = dir.appendingPathComponent("hdr10_3840x2160_ac3.mkv")
+        try runFFmpeg([
+            "-f", "lavfi", "-i", "testsrc2=s=3840x2160:r=24:d=13,format=p010le",
+            "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=13",
+            "-map", "0:v", "-map", "1:a",
+            "-c:v", "hevc_videotoolbox", "-profile:v", "main10", "-b:v", "14M",
+            "-color_primaries", "bt2020", "-color_trc", "smpte2084", "-colorspace", "bt2020nc",
+            "-bsf:v", "hevc_metadata=colour_primaries=9:transfer_characteristics=16:matrix_coefficients=9",
+            "-c:a", "ac3", "-ac", "6", "-b:a", "384k",
+            hdr4KURL.path
+        ])
+
+        let hdr1080URL = dir.appendingPathComponent("hdr10_1920x1080.mkv")
+        try runFFmpeg([
+            "-f", "lavfi", "-i", "testsrc2=s=1920x1080:r=24:d=1,format=p010le",
+            "-c:v", "hevc_videotoolbox", "-profile:v", "main10", "-b:v", "8M",
+            "-color_primaries", "bt2020", "-color_trc", "smpte2084", "-colorspace", "bt2020nc",
+            "-bsf:v", "hevc_metadata=colour_primaries=9:transfer_characteristics=16:matrix_coefficients=9",
+            hdr1080URL.path
+        ])
+
+        let renderer = try XCTUnwrap(MetalVideoRenderer())
+        let target4KSize = CGSize(width: 3840, height: 2160)
+        let reusableTarget = try XCTUnwrap(
+            renderer.makeOffscreenTargetTexture(width: 3840, height: 2160, storageMode: .shared)
+        )
+
+        // 1. Memory creep across 300 continuous 4K HDR10 VideoToolbox decode + Metal render frames (reusing target texture).
+        var sample4KFrame: DecodedVideoFrame?
+        var rssFrame10: UInt64 = 0
+        var rssFrame150: UInt64 = 0
+        var rssFrame300: UInt64 = 0
+
+        do {
+            let demuxer = Demuxer()
+            _ = try demuxer.open(url: hdr4KURL)
+            let vStream = try XCTUnwrap(demuxer.streamPointer(at: demuxer.activeVideoStreamIndex))
+            let decoder = VideoDecoder(packetQueue: demuxer.videoPacketQueue, frameQueue: VideoFrameQueue(capacity: 5))
+            try decoder.configure(stream: vStream, epoch: demuxer.videoPacketQueue.epoch, allowHardware: true)
+            XCTAssertTrue(decoder.usingHardwareDecode)
+
+            demuxer.startReading()
+            decoder.start()
+            defer {
+                decoder.beginStop()
+                demuxer.beginClose()
+                decoder.finishStop()
+                demuxer.finishClose()
+            }
+
+            var rendered = 0
+            let deadline = Date().addingTimeInterval(35.0)
+            while rendered < 300 && Date() < deadline {
+                guard let frame = decoder.frameQueue.popBlocking(timeout: 0.5) else {
+                    XCTAssertFalse(decoder.frameQueue.reachedEOF, "Unexpected EOF at frame \(rendered)")
+                    continue
+                }
+                if sample4KFrame == nil && rendered == 5 {
+                    sample4KFrame = frame
+                }
+                autoreleasepool {
+                    let result = renderer.renderOffscreenWithTimings(
+                        frame: frame,
+                        targetSize: target4KSize,
+                        edrHeadroom: 2.0,
+                        scalingMode: .lanczos3,
+                        into: reusableTarget
+                    )
+                    XCTAssertNotNil(result)
+                }
+                rendered += 1
+                if rendered == 10 {
+                    rssFrame10 = currentResidentMemoryBytes()
+                } else if rendered == 150 {
+                    rssFrame150 = currentResidentMemoryBytes()
+                } else if rendered == 300 {
+                    rssFrame300 = currentResidentMemoryBytes()
+                }
+            }
+            XCTAssertEqual(rendered, 300, "Must decode and render 300 consecutive 4K HDR10 frames")
+        }
+
+        let rss10MB = Double(rssFrame10) / (1024.0 * 1024.0)
+        let rss150MB = Double(rssFrame150) / (1024.0 * 1024.0)
+        let rss300MB = Double(rssFrame300) / (1024.0 * 1024.0)
+        let delta10To150MB = (Double(rssFrame150) - Double(rssFrame10)) / (1024.0 * 1024.0)
+        let delta150To300MB = (Double(rssFrame300) - Double(rssFrame150)) / (1024.0 * 1024.0)
+        let delta10To300MB = (Double(rssFrame300) - Double(rssFrame10)) / (1024.0 * 1024.0)
+        print(String(
+            format: "[PROFILE_RSS] f10_mb=%.2f f150_mb=%.2f f300_mb=%.2f delta_10_150_mb=%+.2f delta_150_300_mb=%+.2f delta_10_300_mb=%+.2f asan=%d",
+            rss10MB, rss150MB, rss300MB, delta10To150MB, delta150To300MB, delta10To300MB, Self.isAddressSanitizerActive ? 1 : 0
+        ))
+        // ASan's ~256 MB allocator quarantine retains freed heap blocks by design across 300 4K frames.
+        if !Self.isAddressSanitizerActive {
+            XCTAssertLessThan(delta10To300MB, 64.0)
+        }
+
+        // 2. Pure Metal shader frame times (GPU execution via gpuStartTime/gpuEndTime + CPU encode time)
+        // reusing a single 3840x2160 rgba16Float target texture after full GPU clock + PSO warm-up.
+        let (frames1080, hw1080) = try decodeVideoFrames(url: hdr1080URL, allowHardware: true, targetCount: 4)
+        XCTAssertTrue(hw1080)
+        let frame1080 = try XCTUnwrap(frames1080.last)
+        let frame4K = try XCTUnwrap(sample4KFrame)
+
+        // Global GPU clock & pipeline warm-up across all scaling modes BEFORE timing any case.
+        for _ in 0..<8 {
+            for mode in VideoScalingMode.allCases {
+                autoreleasepool {
+                    _ = renderer.renderOffscreenWithTimings(
+                        frame: frame1080, targetSize: target4KSize, edrHeadroom: 2.0, scalingMode: mode, into: reusableTarget
+                    )
+                    _ = renderer.renderOffscreenWithTimings(
+                        frame: frame4K, targetSize: target4KSize, edrHeadroom: 2.0, scalingMode: mode, into: reusableTarget
+                    )
+                }
+            }
+        }
+
+        func measureRenderTimes(
+            frame: DecodedVideoFrame,
+            targetSize: CGSize,
+            mode: VideoScalingMode,
+            warmup: Int = 5,
+            iterations: Int = 60
+        ) -> (gpuAvgMs: Double, gpuP95Ms: Double, cpuAvgMs: Double, cpuP95Ms: Double) {
+            for _ in 0..<warmup {
+                autoreleasepool {
+                    _ = renderer.renderOffscreenWithTimings(
+                        frame: frame, targetSize: targetSize, edrHeadroom: 2.0, scalingMode: mode, into: reusableTarget
+                    )
+                }
+            }
+            var gpuSamplesMs: [Double] = []
+            var cpuSamplesMs: [Double] = []
+            gpuSamplesMs.reserveCapacity(iterations)
+            cpuSamplesMs.reserveCapacity(iterations)
+            for _ in 0..<iterations {
+                autoreleasepool {
+                    if let res = renderer.renderOffscreenWithTimings(
+                        frame: frame, targetSize: targetSize, edrHeadroom: 2.0, scalingMode: mode, into: reusableTarget
+                    ) {
+                        gpuSamplesMs.append(res.gpuMs)
+                        cpuSamplesMs.append(res.cpuEncodeMs)
+                    } else {
+                        XCTFail("renderOffscreenWithTimings returned nil")
+                    }
+                }
+            }
+            let sortedGpu = gpuSamplesMs.sorted()
+            let sortedCpu = cpuSamplesMs.sorted()
+            let gpuAvg = gpuSamplesMs.reduce(0, +) / Double(max(1, gpuSamplesMs.count))
+            let cpuAvg = cpuSamplesMs.reduce(0, +) / Double(max(1, cpuSamplesMs.count))
+            let gpuP95Idx = min(sortedGpu.count - 1, max(0, Int(ceil(Double(sortedGpu.count) * 0.95)) - 1))
+            let cpuP95Idx = min(sortedCpu.count - 1, max(0, Int(ceil(Double(sortedCpu.count) * 0.95)) - 1))
+            return (gpuAvg, sortedGpu[gpuP95Idx], cpuAvg, sortedCpu[cpuP95Idx])
+        }
+
+        for mode in VideoScalingMode.allCases {
+            let effUp = MetalVideoRenderer.effectiveScalingMode(
+                mode, videoWidth: frame1080.width, videoHeight: frame1080.height,
+                drawableWidth: target4KSize.width, drawableHeight: target4KSize.height, aspectRatioMode: .original
+            )
+            let upStats = measureRenderTimes(frame: frame1080, targetSize: target4KSize, mode: mode)
+            print(String(
+                format: "[PROFILE_SHADER] case=upscale_1080p_to_4k mode=%@ effective=%@ gpu_avg_ms=%.3f gpu_p95_ms=%.3f cpu_avg_ms=%.3f cpu_p95_ms=%.3f",
+                mode.shortName, effUp.shortName, upStats.gpuAvgMs, upStats.gpuP95Ms, upStats.cpuAvgMs, upStats.cpuP95Ms
+            ))
+
+            let effNative = MetalVideoRenderer.effectiveScalingMode(
+                mode, videoWidth: frame4K.width, videoHeight: frame4K.height,
+                drawableWidth: target4KSize.width, drawableHeight: target4KSize.height, aspectRatioMode: .original
+            )
+            let nativeStats = measureRenderTimes(frame: frame4K, targetSize: target4KSize, mode: mode)
+            XCTAssertEqual(effNative, .bilinear, "1:1 4K must bypass multi-tap scaling for \(mode.shortName)")
+            print(String(
+                format: "[PROFILE_SHADER] case=native_4k_1to1 mode=%@ effective=%@ gpu_avg_ms=%.3f gpu_p95_ms=%.3f cpu_avg_ms=%.3f cpu_p95_ms=%.3f",
+                mode.shortName, effNative.shortName, nativeStats.gpuAvgMs, nativeStats.gpuP95Ms, nativeStats.cpuAvgMs, nativeStats.cpuP95Ms
+            ))
+        }
+
+        // Verify 1:1 native pixel equivalence between bilinear, bicubic, and lanczos3.
+        let base4K = try XCTUnwrap(renderer.renderOffscreen(frame: frame4K, targetSize: target4KSize, edrHeadroom: 2.0, scalingMode: .bilinear))
+        let bicubic4K = try XCTUnwrap(renderer.renderOffscreen(frame: frame4K, targetSize: target4KSize, edrHeadroom: 2.0, scalingMode: .bicubic))
+        let lanczos4K = try XCTUnwrap(renderer.renderOffscreen(frame: frame4K, targetSize: target4KSize, edrHeadroom: 2.0, scalingMode: .lanczos3))
+        let pxBase = readFloat16Pixels(from: base4K)
+        let pxBicubic = readFloat16Pixels(from: bicubic4K)
+        let pxLanczos = readFloat16Pixels(from: lanczos4K)
+        var maxBicubicDiff: Float = 0
+        var maxLanczosDiff: Float = 0
+        for i in stride(from: 0, to: pxBase.count, by: 1) {
+            let baseVal = Float(pxBase[i])
+            maxBicubicDiff = max(maxBicubicDiff, abs(baseVal - Float(pxBicubic[i])))
+            maxLanczosDiff = max(maxLanczosDiff, abs(baseVal - Float(pxLanczos[i])))
+        }
+        print(String(format: "[PROFILE_BYPASS] native_4k_max_diff_bicubic=%.6f native_4k_max_diff_lanczos=%.6f", maxBicubicDiff, maxLanczosDiff))
+        XCTAssertEqual(maxBicubicDiff, 0.0, accuracy: 1e-4)
+        XCTAssertEqual(maxLanczosDiff, 0.0, accuracy: 1e-4)
+
+        // 3. 6-second continuous 4K HDR10 + 5.1 AC3 playback sync & drops run.
+        let session = makeSession(in: dir)
+        defer { session.close() }
+        session.open(url: hdr4KURL, autoPlay: true, restoreHistory: false)
+        XCTAssertEqual(session.state, .playing)
+
+        var allOffsets: [Double] = []
+        var stabilizedOffsets: [Double] = []
+        let runStart = CACurrentMediaTime()
+        while (CACurrentMediaTime() - runStart) < 6.0 && session.state == .playing {
+            let host = CACurrentMediaTime() + 0.0166
+            _ = session.frameForPresentation(atHostTime: host)
+            RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.016))
+            let elapsed = CACurrentMediaTime() - runStart
+            let offset = session.stats.avSyncOffsetMs
+            allOffsets.append(offset)
+            if elapsed >= 0.5 {
+                stabilizedOffsets.append(offset)
+            }
+        }
+
+        let finalStats = session.stats
+        let allMin = allOffsets.min() ?? 0
+        let allMax = allOffsets.max() ?? 0
+        let allMean = allOffsets.isEmpty ? 0 : allOffsets.reduce(0, +) / Double(allOffsets.count)
+        let stabMin = stabilizedOffsets.min() ?? 0
+        let stabMax = stabilizedOffsets.max() ?? 0
+        let stabMean = stabilizedOffsets.isEmpty ? 0 : stabilizedOffsets.reduce(0, +) / Double(stabilizedOffsets.count)
+        print(String(
+            format: "[PROFILE_SYNC] all_min_ms=%.2f all_max_ms=%.2f all_mean_ms=%.2f stab_min_ms=%.2f stab_max_ms=%.2f stab_mean_ms=%.2f dropped_frames=%llu samples=%d",
+            allMin, allMax, allMean, stabMin, stabMax, stabMean, finalStats.droppedFrames, stabilizedOffsets.count
+        ))
+        XCTAssertGreaterThan(stabilizedOffsets.count, 50)
     }
 }

@@ -42,9 +42,9 @@ public final class Demuxer: @unchecked Sendable {
     public var onTrackChanged: (@Sendable (MediaTrackKind, Int32, UInt64) -> Void)?
 
     public init(
-        videoPacketQueue: PacketQueue = PacketQueue(maxBytes: 64 * 1024 * 1024),
-        audioPacketQueue: PacketQueue = PacketQueue(maxBytes: 8 * 1024 * 1024),
-        subtitlePacketQueue: PacketQueue = PacketQueue(maxBytes: 2 * 1024 * 1024)
+        videoPacketQueue: PacketQueue = PacketQueue(maxBytes: 24 * 1024 * 1024),
+        audioPacketQueue: PacketQueue = PacketQueue(maxBytes: 4 * 1024 * 1024),
+        subtitlePacketQueue: PacketQueue = PacketQueue(maxBytes: 1 * 1024 * 1024)
     ) {
         self.videoPacketQueue = videoPacketQueue
         self.audioPacketQueue = audioPacketQueue

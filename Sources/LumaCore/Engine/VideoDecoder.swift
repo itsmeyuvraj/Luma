@@ -27,7 +27,7 @@ public final class VideoDecoder: @unchecked Sendable {
     public var onPostSeekFrameReady: (@Sendable (DecodedVideoFrame) -> Void)?
     public var onDecoderModeChanged: (@Sendable (Bool) -> Void)?
 
-    public init(packetQueue: PacketQueue, frameQueue: VideoFrameQueue = VideoFrameQueue(capacity: 8)) {
+    public init(packetQueue: PacketQueue, frameQueue: VideoFrameQueue = VideoFrameQueue(capacity: 5)) {
         self.packetQueue = packetQueue
         self.frameQueue = frameQueue
     }

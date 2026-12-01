@@ -174,6 +174,23 @@ public final class MetalVideoRenderer: @unchecked Sendable {
         }
     }
 
+    /// Creates an offscreen rgba16Float render target texture suitable for reuse across frames.
+    public func makeOffscreenTargetTexture(
+        width: Int,
+        height: Int,
+        storageMode: MTLStorageMode = .shared
+    ) -> MTLTexture? {
+        let texDesc = MTLTextureDescriptor.texture2DDescriptor(
+            pixelFormat: .rgba16Float,
+            width: max(1, width),
+            height: max(1, height),
+            mipmapped: false
+        )
+        texDesc.usage = [.renderTarget, .shaderRead]
+        texDesc.storageMode = storageMode
+        return device.makeTexture(descriptor: texDesc)
+    }
+
     /// Renders a decoded frame into an offscreen rgba16Float MTLTexture (for GPU tests and HDR screenshots).
     public func renderOffscreen(
         frame: DecodedVideoFrame,
@@ -186,20 +203,49 @@ public final class MetalVideoRenderer: @unchecked Sendable {
         subtitleFontStyle: SubtitleFontStyle = .avenirNext,
         subtitleBackgroundStyle: SubtitleBackgroundStyle = .shadow
     ) -> MTLTexture? {
+        renderOffscreenWithTimings(
+            frame: frame,
+            subtitleCue: subtitleCue,
+            targetSize: targetSize,
+            edrHeadroom: edrHeadroom,
+            scalingMode: scalingMode,
+            aspectRatioMode: aspectRatioMode,
+            subtitleScale: subtitleScale,
+            subtitleFontStyle: subtitleFontStyle,
+            subtitleBackgroundStyle: subtitleBackgroundStyle
+        )?.texture
+    }
+
+    /// Renders a decoded frame offscreen, optionally reusing `reusableTexture`, and returns hardware GPU + CPU encode timings.
+    public func renderOffscreenWithTimings(
+        frame: DecodedVideoFrame,
+        subtitleCue: SubtitleCue? = nil,
+        targetSize: CGSize? = nil,
+        edrHeadroom: Float = 1.0,
+        scalingMode: VideoScalingMode = .lanczos3,
+        aspectRatioMode: VideoAspectRatioMode = .original,
+        subtitleScale: Float = 1.0,
+        subtitleFontStyle: SubtitleFontStyle = .avenirNext,
+        subtitleBackgroundStyle: SubtitleBackgroundStyle = .shadow,
+        into reusableTexture: MTLTexture? = nil
+    ) -> (texture: MTLTexture, cpuEncodeMs: Double, gpuMs: Double)? {
         let width = max(1, Int(targetSize?.width ?? CGFloat(frame.width)))
         let height = max(1, Int(targetSize?.height ?? CGFloat(frame.height)))
 
-        let texDesc = MTLTextureDescriptor.texture2DDescriptor(
-            pixelFormat: .rgba16Float,
-            width: width,
-            height: height,
-            mipmapped: false
-        )
-        texDesc.usage = [.renderTarget, .shaderRead]
-        texDesc.storageMode = .shared
+        let outTexture: MTLTexture
+        if let reusable = reusableTexture,
+           reusable.width == width,
+           reusable.height == height,
+           reusable.pixelFormat == .rgba16Float,
+           reusable.usage.contains(.renderTarget) {
+            outTexture = reusable
+        } else if let allocated = makeOffscreenTargetTexture(width: width, height: height, storageMode: .shared) {
+            outTexture = allocated
+        } else {
+            return nil
+        }
 
-        guard let outTexture = device.makeTexture(descriptor: texDesc),
-              let commandBuffer = commandQueue.makeCommandBuffer() else {
+        guard let commandBuffer = commandQueue.makeCommandBuffer() else {
             return nil
         }
 
@@ -209,6 +255,7 @@ public final class MetalVideoRenderer: @unchecked Sendable {
         pass.colorAttachments[0].storeAction = .store
         pass.colorAttachments[0].clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 1)
 
+        let encodeStart = CACurrentMediaTime()
         encodeVideoPass(
             frame: frame,
             subtitleCue: subtitleCue,
@@ -225,11 +272,17 @@ public final class MetalVideoRenderer: @unchecked Sendable {
         )
 
         commandBuffer.commit()
+        let encodeEnd = CACurrentMediaTime()
         commandBuffer.waitUntilCompleted()
         if let cache = textureCache {
             CVMetalTextureCacheFlush(cache, 0)
         }
-        return outTexture
+
+        let cpuEncodeMs = max(0.0, (encodeEnd - encodeStart) * 1000.0)
+        let gpuDuration = commandBuffer.gpuEndTime > commandBuffer.gpuStartTime
+            ? (commandBuffer.gpuEndTime - commandBuffer.gpuStartTime) * 1000.0
+            : max(0.0, (CACurrentMediaTime() - encodeStart) * 1000.0)
+        return (outTexture, cpuEncodeMs, gpuDuration)
     }
 
     /// Renders a decoded frame to a Display-P3 PNG byte buffer via Metal offscreen pass.

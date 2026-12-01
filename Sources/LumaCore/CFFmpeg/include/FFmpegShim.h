@@ -52,6 +52,16 @@ int ff_open_video_decoder(
     size_t err_len
 );
 
+int ff_open_video_decoder_with_threads(
+    AVStream *stream,
+    int allow_hw,
+    int max_threads,
+    AVCodecContext **out_ctx,
+    int *out_is_hw,
+    char *err_buf,
+    size_t err_len
+);
+
 int ff_open_audio_decoder(
     AVStream *stream,
     AVCodecContext **out_ctx,
