@@ -72,6 +72,7 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate {
     private var trackingArea: NSTrackingArea?
     private var savedNormalWindowFrame: NSRect?
     private var areWindowButtonsHidden = false
+    private var hasUserResizedWindow = false
     private let lifecycleQueue = DispatchQueue(label: "com.luma.player.lifecycle", qos: .userInitiated)
     private var openRequestCounter: UInt64 = 0
 
@@ -363,21 +364,24 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate {
     private func adaptWindowAspectRatioIfNeeded() {
         guard let win = window,
               !hudModel.isFullscreen,
-              !hudModel.isPiPActive,
-              let vTrack = session.metadata?.videoTracks.first,
+              !hudModel.isPiPActive else {
+            return
+        }
+        // Keep free edge/corner resizing and full-desktop Fill/Zoom unlocked; Metal handles letterbox/pillarbox framing.
+        win.resizeIncrements = NSSize(width: 1, height: 1)
+
+        guard let vTrack = session.metadata?.videoTracks.first,
               vTrack.width > 0, vTrack.height > 0 else {
-            window?.resizeIncrements = NSSize(width: 1, height: 1)
+            return
+        }
+
+        let screenFrame = win.screen?.visibleFrame ?? NSScreen.main?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+        let isNearFullDesktop = win.frame.width >= screenFrame.width - 40 && win.frame.height >= screenFrame.height - 40
+        guard !hasUserResizedWindow, !win.isZoomed, !isNearFullDesktop else {
             return
         }
 
         let aspect = CGFloat(vTrack.width) / CGFloat(vTrack.height)
-        if session.aspectRatioMode == .original {
-            win.contentAspectRatio = NSSize(width: vTrack.width, height: vTrack.height)
-        } else {
-            win.resizeIncrements = NSSize(width: 1, height: 1)
-        }
-
-        let screenFrame = win.screen?.visibleFrame ?? NSScreen.main?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
         let preferredMinWidth = min(960, screenFrame.width * 0.65)
         var targetWidth = min(max(preferredMinWidth, CGFloat(vTrack.width)), screenFrame.width * 0.85)
         var targetHeight = targetWidth / aspect
@@ -410,13 +414,7 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate {
 
     private func applyAspectRatioChange(_ mode: VideoAspectRatioMode) {
         if let win = window, !hudModel.isFullscreen, !hudModel.isPiPActive {
-            if mode == .original,
-               let vTrack = session.metadata?.videoTracks.first,
-               vTrack.width > 0, vTrack.height > 0 {
-                win.contentAspectRatio = NSSize(width: vTrack.width, height: vTrack.height)
-            } else {
-                win.resizeIncrements = NSSize(width: 1, height: 1)
-            }
+            win.resizeIncrements = NSSize(width: 1, height: 1)
         }
         videoView.requestPausedRedraw()
         showToast("Aspect Ratio: \(mode.displayName)")
@@ -807,6 +805,18 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate {
     }
 
     // MARK: - NSWindowDelegate
+
+    func windowDidEndLiveResize(_ notification: Notification) {
+        guard !hudModel.isFullscreen, !hudModel.isPiPActive else { return }
+        hasUserResizedWindow = true
+    }
+
+    func windowShouldZoom(_ window: NSWindow, toFrame newFrame: NSRect) -> Bool {
+        if !hudModel.isFullscreen && !hudModel.isPiPActive {
+            hasUserResizedWindow = true
+        }
+        return true
+    }
 
     func windowDidEnterFullScreen(_ notification: Notification) {
         hudModel.isFullscreen = true

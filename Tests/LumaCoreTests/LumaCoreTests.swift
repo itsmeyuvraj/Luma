@@ -162,6 +162,26 @@ final class LumaCoreTests: XCTestCase {
                 }
             }
         }
+
+        // Verify UTF-8 BOM + Windows-1252/Latin-1 fallback loading (TC-EC-020).
+        let subTempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("luma_sub_enc_\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: subTempDir) }
+        try? FileManager.default.createDirectory(at: subTempDir, withIntermediateDirectories: true)
+
+        let bomURL = subTempDir.appendingPathComponent("bom_crlf.srt")
+        let bomData = Data("\u{FEFF}1\r\n00:00:01,000 --> 00:00:03,000\r\nFirst BOM Cue\r\n".utf8)
+        XCTAssertNoThrow(try bomData.write(to: bomURL))
+        let engine = SubtitleEngine(packetQueue: PacketQueue(maxBytes: 1024))
+        XCTAssertNoThrow(try engine.loadExternalFile(at: bomURL))
+        XCTAssertEqual(engine.currentTextCues().map(\.text), ["First BOM Cue"])
+
+        let latinURL = subTempDir.appendingPathComponent("latin1.srt")
+        if let latinData = "1\n00:00:01,000 --> 00:00:03,000\nCafé noir\n".data(using: .windowsCP1252) {
+            XCTAssertNoThrow(try latinData.write(to: latinURL))
+            XCTAssertNoThrow(try engine.loadExternalFile(at: latinURL))
+            XCTAssertEqual(engine.currentTextCues().map(\.text), ["Café noir"])
+        }
     }
 
     func testEndToEndVideoToolboxDecodeAndMetalOffscreenRender() throws {
@@ -553,9 +573,13 @@ final class LumaCoreTests: XCTestCase {
         session.stepForwardFrame()
         session.stepForwardFrame()
         let shotURL = try XCTUnwrap(session.captureScreenshot(to: shotDir))
+        let shotURL2 = try XCTUnwrap(session.captureScreenshot(to: shotDir))
+        XCTAssertNotEqual(shotURL, shotURL2, "Rapid back-to-back screenshots within the same second must not overwrite")
         let pngData = try Data(contentsOf: shotURL)
+        let pngData2 = try Data(contentsOf: shotURL2)
         XCTAssertGreaterThan(pngData.count, 100)
         XCTAssertEqual(Array(pngData.prefix(4)), [0x89, 0x50, 0x4E, 0x47])
+        XCTAssertEqual(Array(pngData2.prefix(4)), [0x89, 0x50, 0x4E, 0x47])
 
         session.stepBackwardFrame()
         Thread.sleep(forTimeInterval: 0.15)

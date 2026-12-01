@@ -620,11 +620,22 @@ public final class MediaSession: @unchecked Sendable {
         try? FileManager.default.createDirectory(at: targetDir, withIntermediateDirectories: true)
 
         let rawTitle = metadata?.title ?? "Capture"
-        let safeTitle = rawTitle.replacingOccurrences(of: "/", with: "-")
+        let safeTitle = rawTitle
+            .replacingOccurrences(of: "/", with: "-")
+            .replacingOccurrences(of: ":", with: "-")
         let formatter = DateFormatter()
         formatter.dateFormat = "yyyyMMdd_HHmmss"
         let stamp = formatter.string(from: Date())
-        let outURL = targetDir.appendingPathComponent("Luma_\(safeTitle)_\(stamp).png")
+        let baseName = "Luma_\(safeTitle)_\(stamp)"
+
+        screenshotLock.lock()
+        defer { screenshotLock.unlock() }
+        var outURL = targetDir.appendingPathComponent("\(baseName).png")
+        var suffix = 2
+        while FileManager.default.fileExists(atPath: outURL.path) {
+            outURL = targetDir.appendingPathComponent("\(baseName)_\(suffix).png")
+            suffix += 1
+        }
 
         do {
             try pngData.write(to: outURL, options: [.atomic])

@@ -36,8 +36,25 @@ public final class SubtitleEngine: @unchecked Sendable {
         stopEmbeddedDecoder()
     }
 
+    public static func decodeTextFile(at url: URL) throws -> String {
+        let data = try Data(contentsOf: url)
+        if data.starts(with: [0xFF, 0xFE]), let decoded = String(data: data, encoding: .utf16LittleEndian) {
+            return decoded
+        }
+        if data.starts(with: [0xFE, 0xFF]), let decoded = String(data: data, encoding: .utf16BigEndian) {
+            return decoded
+        }
+        for encoding in [String.Encoding.utf8, .windowsCP1252, .isoLatin1] {
+            if let decoded = String(data: data, encoding: encoding) {
+                return decoded
+            }
+        }
+        var detectedEncoding: UInt = 0
+        return try NSString(contentsOf: url, usedEncoding: &detectedEncoding) as String
+    }
+
     public func loadExternalFile(at url: URL) throws {
-        let content = try String(contentsOf: url, encoding: .utf8)
+        let content = try Self.decodeTextFile(at: url)
         let cues = SubtitleParser.parse(content: content)
         lock.lock()
         externalCues = cues
@@ -435,6 +452,7 @@ public final class SubtitleEngine: @unchecked Sendable {
 public enum SubtitleParser {
     public static func parse(content: String) -> [SubtitleCue] {
         let normalized = content
+            .replacingOccurrences(of: "\u{FEFF}", with: "")
             .replacingOccurrences(of: "\r\n", with: "\n")
             .replacingOccurrences(of: "\r", with: "\n")
             .trimmingCharacters(in: .whitespacesAndNewlines)
