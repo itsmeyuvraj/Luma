@@ -52,8 +52,8 @@ public final class AudioEngine: @unchecked Sendable {
         max(0.0, engine.outputNode.presentationLatency)
     }
 
-    public func currentAudioClockPTS() -> TimeInterval? {
-        ringBuffer.currentMediaPTS(outputLatencySeconds: outputLatencySeconds)
+    public func currentAudioClockPTS(expectedEpoch: UInt64? = nil) -> TimeInterval? {
+        ringBuffer.currentMediaPTS(expectedEpoch: expectedEpoch, outputLatencySeconds: outputLatencySeconds)
     }
 
     public func start() {

@@ -24,7 +24,10 @@ public final class Demuxer: @unchecked Sendable {
     private var audioStreamIndex: Int32 = -1
     private var subtitleStreamIndex: Int32 = -1
 
-    private var currentEpoch: UInt64 = 1
+    private var videoEpoch: UInt64 = 1
+    private var audioEpoch: UInt64 = 1
+    private var subtitleEpoch: UInt64 = 1
+    private var currentSeekEpoch: UInt64 = 1
     private var pendingSeek: (targetSeconds: TimeInterval, epoch: UInt64)?
     private var isPreparingSeek = false
     private var shouldStop = false
@@ -97,8 +100,11 @@ public final class Demuxer: @unchecked Sendable {
         self.shouldStop = false
         self.isAtEOF = false
         self.pendingSeek = nil
-        self.currentEpoch &+= 1
-        let epoch = self.currentEpoch
+        let epoch = max(max(videoEpoch, audioEpoch), max(subtitleEpoch, currentSeekEpoch)) &+ 1
+        self.videoEpoch = epoch
+        self.audioEpoch = epoch
+        self.subtitleEpoch = epoch
+        self.currentSeekEpoch = epoch
         stateLock.unlock()
 
         videoPacketQueue.resetForReuse(newEpoch: epoch)
@@ -183,8 +189,11 @@ public final class Demuxer: @unchecked Sendable {
         let clamped = max(0.0, seconds)
 
         stateLock.lock()
-        currentEpoch &+= 1
-        let newEpoch = currentEpoch
+        let newEpoch = max(max(videoEpoch, audioEpoch), max(subtitleEpoch, currentSeekEpoch)) &+ 1
+        videoEpoch = newEpoch
+        audioEpoch = newEpoch
+        subtitleEpoch = newEpoch
+        currentSeekEpoch = newEpoch
         isPreparingSeek = true
         isAtEOF = false
         stateLock.broadcast()
@@ -197,7 +206,7 @@ public final class Demuxer: @unchecked Sendable {
         willCommitSeek?(clamped, newEpoch)
 
         stateLock.lock()
-        if currentEpoch == newEpoch {
+        if currentSeekEpoch == newEpoch {
             pendingSeek = (clamped, newEpoch)
             isAtEOF = false
         }
@@ -209,13 +218,21 @@ public final class Demuxer: @unchecked Sendable {
 
     public func selectStream(kind: MediaTrackKind, streamIndex: Int32) -> UInt64 {
         stateLock.lock()
+        let newEpoch: UInt64
         switch kind {
-        case .video: videoStreamIndex = streamIndex
-        case .audio: audioStreamIndex = streamIndex
-        case .subtitle: subtitleStreamIndex = streamIndex
+        case .video:
+            videoStreamIndex = streamIndex
+            videoEpoch &+= 1
+            newEpoch = videoEpoch
+        case .audio:
+            audioStreamIndex = streamIndex
+            audioEpoch &+= 1
+            newEpoch = audioEpoch
+        case .subtitle:
+            subtitleStreamIndex = streamIndex
+            subtitleEpoch &+= 1
+            newEpoch = subtitleEpoch
         }
-        currentEpoch &+= 1
-        let newEpoch = currentEpoch
         stateLock.broadcast()
         stateLock.unlock()
 
@@ -283,7 +300,7 @@ public final class Demuxer: @unchecked Sendable {
                 av_seek_frame(ctx, -1, targetTS, ff_seek_flag_backward())
 
                 stateLock.lock()
-                let stale = shouldStop || isPreparingSeek || currentEpoch != seekEpoch || pendingSeek != nil
+                let stale = shouldStop || isPreparingSeek || currentSeekEpoch != seekEpoch || pendingSeek != nil
                 let callback = stale ? nil : onSeekCompleted
                 stateLock.unlock()
 
@@ -301,7 +318,9 @@ public final class Demuxer: @unchecked Sendable {
                 stateLock.unlock()
                 break
             }
-            let epoch = currentEpoch
+            let vEpoch = videoEpoch
+            let aEpoch = audioEpoch
+            let sEpoch = subtitleEpoch
             let vIdx = videoStreamIndex
             let aIdx = audioStreamIndex
             let sIdx = subtitleStreamIndex
@@ -328,13 +347,13 @@ public final class Demuxer: @unchecked Sendable {
 
             let streamIdx = pkt.pointee.stream_index
             if streamIdx == vIdx {
-                let box = AVPacketBox(movingFrom: pkt, epoch: epoch)
+                let box = AVPacketBox(movingFrom: pkt, epoch: vEpoch)
                 _ = videoPacketQueue.push(box)
             } else if streamIdx == aIdx {
-                let box = AVPacketBox(movingFrom: pkt, epoch: epoch)
+                let box = AVPacketBox(movingFrom: pkt, epoch: aEpoch)
                 _ = audioPacketQueue.push(box)
             } else if streamIdx == sIdx {
-                let box = AVPacketBox(movingFrom: pkt, epoch: epoch)
+                let box = AVPacketBox(movingFrom: pkt, epoch: sEpoch)
                 _ = subtitlePacketQueue.push(box)
             } else {
                 av_packet_unref(pkt)

@@ -15,7 +15,7 @@ final class LumaCoreTests: XCTestCase {
         }
 
         let written1 = firstBatch.withUnsafeBufferPointer {
-            ring.write(samples: $0.baseAddress!, frameCount: 12, chunkEndPTS: 1.0)
+            ring.write(samples: $0.baseAddress!, frameCount: 12, chunkStartPTS: 0.0, epoch: 0)
         }
         XCTAssertEqual(written1, 12)
         XCTAssertEqual(ring.availableToReadFrames, 12)
@@ -38,7 +38,7 @@ final class LumaCoreTests: XCTestCase {
             secondBatch.append(Float(i) + 100.0)
         }
         let written2 = secondBatch.withUnsafeBufferPointer {
-            ring.write(samples: $0.baseAddress!, frameCount: 10, chunkEndPTS: 2.0)
+            ring.write(samples: $0.baseAddress!, frameCount: 10, chunkStartPTS: 1.0, epoch: 0)
         }
         XCTAssertEqual(written2, 10)
         XCTAssertEqual(ring.availableToReadFrames, 14)
@@ -78,7 +78,7 @@ final class LumaCoreTests: XCTestCase {
                     buf[i * 2 + 1] = -val
                 }
                 let wrote = buf.withUnsafeBufferPointer {
-                    ring.write(samples: $0.baseAddress!, frameCount: n, chunkEndPTS: Double(produced + n) / 48_000.0)
+                    ring.write(samples: $0.baseAddress!, frameCount: n, chunkStartPTS: Double(produced) / 48_000.0, epoch: 0)
                 }
                 produced += wrote
                 if wrote == 0 {
@@ -887,5 +887,652 @@ final class LumaCoreTests: XCTestCase {
 
         let reloaded = PlaybackHistoryStore(storeURL: storeURL)
         XCTAssertEqual(reloaded.entry(for: tempURL)?.aspectRatioRaw, VideoAspectRatioMode.ratio16x9.rawValue)
+    }
+
+    func testAudioRingBufferEpochFlushClockAndSilence() {
+        // 1. Deterministic single-writer flush / silence / epoch-gating checks
+        let ring = SPSCAudioRingBuffer(capacityFrames: 64, channels: 2, sampleRate: 48_000)
+        var preSeekSamples = [Float](repeating: 0.75, count: 32 * 2)
+        let wrotePre = preSeekSamples.withUnsafeMutableBufferPointer {
+            ring.write(samples: $0.baseAddress!, frameCount: 32, chunkStartPTS: 1.0, epoch: 1)
+        }
+        XCTAssertEqual(wrotePre, 32)
+        XCTAssertEqual(ring.currentMediaPTS(expectedEpoch: 1) ?? -1, 1.0, accuracy: 0.001)
+
+        // Seek coordinator requests epoch 2 without resetting readIndexPtr from another thread.
+        ring.requestFlush(epoch: 2)
+        XCTAssertNil(ring.currentMediaPTS(expectedEpoch: 1))
+        XCTAssertNil(ring.currentMediaPTS(expectedEpoch: 2))
+        XCTAssertEqual(ring.availableToReadFrames, 0)
+
+        // Pre-seek write attempts with stale epoch must be rejected cleanly.
+        let staleWrite = preSeekSamples.withUnsafeMutableBufferPointer {
+            ring.write(samples: $0.baseAddress!, frameCount: 8, chunkStartPTS: 2.0, epoch: 1)
+        }
+        XCTAssertEqual(staleWrite, 0)
+
+        // Consumer outputs clean silence without consuming pre-seek frames while flush is pending.
+        var leftSil = [Float](repeating: 9.0, count: 16)
+        var rightSil = [Float](repeating: 9.0, count: 16)
+        let consumedDuringFlush = leftSil.withUnsafeMutableBufferPointer { lBuf in
+            rightSil.withUnsafeMutableBufferPointer { rBuf in
+                ring.readDeinterleavedStereo(left: lBuf.baseAddress!, right: rBuf.baseAddress!, frameCount: 16)
+            }
+        }
+        XCTAssertEqual(consumedDuringFlush, 0)
+        XCTAssertTrue(leftSil.allSatisfy { $0 == 0.0 })
+        XCTAssertTrue(rightSil.allSatisfy { $0 == 0.0 })
+
+        var interleavedSil = [Float](repeating: 9.0, count: 16 * 2)
+        let consumedInterleaved = interleavedSil.withUnsafeMutableBufferPointer {
+            ring.readInterleaved(into: $0.baseAddress!, frameCount: 16)
+        }
+        XCTAssertEqual(consumedInterleaved, 0)
+        XCTAssertTrue(interleavedSil.allSatisfy { $0 == 0.0 })
+
+        // Producer applies flush at epoch 2 -> snapshot epoch is still guarded for callers expecting != 2.
+        ring.applyFlush(targetPTS: 42.0, epoch: 2)
+        XCTAssertNil(ring.currentMediaPTS(expectedEpoch: 1))
+        XCTAssertEqual(ring.currentMediaPTS(expectedEpoch: 2) ?? -1, 42.0, accuracy: 0.001)
+
+        var postSeekSamples = [Float](repeating: -0.5, count: 16 * 2)
+        let wrotePost = postSeekSamples.withUnsafeMutableBufferPointer {
+            ring.write(samples: $0.baseAddress!, frameCount: 16, chunkStartPTS: 42.0, epoch: 2)
+        }
+        XCTAssertEqual(wrotePost, 16)
+        XCTAssertEqual(ring.availableToReadFrames, 16)
+        XCTAssertEqual(ring.currentMediaPTS(expectedEpoch: 2) ?? -1, 42.0, accuracy: 0.001)
+
+        var outLeft = [Float](repeating: 0, count: 8)
+        var outRight = [Float](repeating: 0, count: 8)
+        let readPost = outLeft.withUnsafeMutableBufferPointer { lBuf in
+            outRight.withUnsafeMutableBufferPointer { rBuf in
+                ring.readDeinterleavedStereo(left: lBuf.baseAddress!, right: rBuf.baseAddress!, frameCount: 8)
+            }
+        }
+        XCTAssertEqual(readPost, 8)
+        XCTAssertTrue(outLeft.allSatisfy { $0 == -0.5 })
+        XCTAssertTrue(outRight.allSatisfy { $0 == -0.5 })
+        XCTAssertEqual(ring.currentMediaPTS(expectedEpoch: 2) ?? -1, 42.0 + 8.0 / 48_000.0, accuracy: 0.0001)
+
+        // 2. Concurrent producer + consumer + seek-coordinator stress (zero seqlock deadlock, monotonic epoch PTS)
+        let stressRing = SPSCAudioRingBuffer(capacityFrames: 4096, channels: 2, sampleRate: 48_000)
+        final class EpochState: @unchecked Sendable {
+            let lock = NSLock()
+            var requestedEpoch: UInt64 = 1
+            var stop = false
+        }
+        let shared = EpochState()
+
+        let producerExp = expectation(description: "stress producer")
+        let consumerExp = expectation(description: "stress consumer")
+        let coordinatorExp = expectation(description: "stress coordinator")
+
+        DispatchQueue.global(qos: .userInitiated).async {
+            var appliedEpoch: UInt64 = 0
+            var frameInEpoch = 0
+            var buf = [Float](repeating: 0, count: 256 * 2)
+            while true {
+                shared.lock.lock()
+                let reqEpoch = shared.requestedEpoch
+                let done = shared.stop
+                shared.lock.unlock()
+                if done { break }
+
+                if appliedEpoch != reqEpoch {
+                    appliedEpoch = reqEpoch
+                    frameInEpoch = 0
+                    stressRing.applyFlush(targetPTS: Double(reqEpoch) * 100.0, epoch: reqEpoch)
+                }
+
+                let marker = Float(appliedEpoch)
+                for i in 0..<256 {
+                    buf[i * 2] = marker
+                    buf[i * 2 + 1] = marker
+                }
+                let startPTS = Double(appliedEpoch) * 100.0 + Double(frameInEpoch) / 48_000.0
+                let wrote = buf.withUnsafeBufferPointer {
+                    stressRing.write(samples: $0.baseAddress!, frameCount: 256, chunkStartPTS: startPTS, epoch: appliedEpoch)
+                }
+                frameInEpoch += wrote
+                if wrote == 0 {
+                    Thread.sleep(forTimeInterval: 0.0003)
+                }
+            }
+            producerExp.fulfill()
+        }
+
+        DispatchQueue.global(qos: .userInteractive).async {
+            var lastEpochSeen: Float = 0
+            var left = [Float](repeating: 0, count: 128)
+            var right = [Float](repeating: 0, count: 128)
+            while true {
+                shared.lock.lock()
+                let done = shared.stop
+                let curReq = shared.requestedEpoch
+                shared.lock.unlock()
+
+                let read = left.withUnsafeMutableBufferPointer { lBuf in
+                    right.withUnsafeMutableBufferPointer { rBuf in
+                        stressRing.readDeinterleavedStereo(left: lBuf.baseAddress!, right: rBuf.baseAddress!, frameCount: 128)
+                    }
+                }
+                if read > 0 {
+                    for i in 0..<read {
+                        XCTAssertEqual(left[i], right[i])
+                        XCTAssertGreaterThanOrEqual(left[i], lastEpochSeen)
+                        lastEpochSeen = left[i]
+                    }
+                } else {
+                    for i in 0..<128 {
+                        XCTAssertEqual(left[i], 0.0)
+                        XCTAssertEqual(right[i], 0.0)
+                    }
+                }
+
+                if let pts = stressRing.currentMediaPTS(expectedEpoch: curReq) {
+                    XCTAssertGreaterThanOrEqual(pts, Double(curReq) * 100.0 - 0.001)
+                }
+
+                if done { break }
+                Thread.sleep(forTimeInterval: 0.0002)
+            }
+            consumerExp.fulfill()
+        }
+
+        DispatchQueue.global(qos: .utility).async {
+            for e in UInt64(2)...UInt64(25) {
+                Thread.sleep(forTimeInterval: 0.008)
+                shared.lock.lock()
+                shared.requestedEpoch = e
+                stressRing.requestFlush(epoch: e)
+                shared.lock.unlock()
+            }
+            Thread.sleep(forTimeInterval: 0.03)
+            shared.lock.lock()
+            shared.stop = true
+            shared.lock.unlock()
+            coordinatorExp.fulfill()
+        }
+
+        wait(for: [coordinatorExp, producerExp, consumerExp], timeout: 10.0)
+    }
+
+    func testSubtitleOffMidPlaybackAndSavedTracksReopenNoFreeze() throws {
+        let ffmpegPath = "/opt/homebrew/bin/ffmpeg"
+        try XCTSkipUnless(FileManager.default.isExecutableFile(atPath: ffmpegPath), "ffmpeg CLI not found")
+
+        let mkvURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("luma_sub_off_\(UUID().uuidString).mkv")
+        let srtURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("luma_sub_off_\(UUID().uuidString).srt")
+        let storeURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("luma_sub_off_hist_\(UUID().uuidString).json")
+        defer {
+            try? FileManager.default.removeItem(at: mkvURL)
+            try? FileManager.default.removeItem(at: srtURL)
+            try? FileManager.default.removeItem(at: storeURL)
+        }
+
+        let srtText = """
+        1
+        00:00:00,000 --> 00:00:03,500
+        Embedded subtitle line 1
+        """
+        try srtText.write(to: srtURL, atomically: true, encoding: .utf8)
+
+        let gen = Process()
+        gen.executableURL = URL(fileURLWithPath: ffmpegPath)
+        gen.arguments = [
+            "-y", "-loglevel", "error",
+            "-f", "lavfi", "-i", "testsrc2=size=320x180:rate=24:duration=4",
+            "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=4",
+            "-f", "lavfi", "-i", "sine=frequency=880:sample_rate=48000:duration=4",
+            "-i", srtURL.path,
+            "-map", "0:v:0",
+            "-map", "1:a:0",
+            "-map", "2:a:0",
+            "-map", "3:s:0",
+            "-c:v", "libx264", "-preset", "ultrafast",
+            "-c:a", "aac", "-b:a", "64k",
+            "-c:s", "srt",
+            "-disposition:s:0", "default",
+            mkvURL.path
+        ]
+        try gen.run()
+        gen.waitUntilExit()
+        XCTAssertEqual(gen.terminationStatus, 0, "ffmpeg failed to create multi-track MKV")
+
+        // A. Turn embedded subtitles off mid-playback and ensure video/audio do not freeze
+        let session1 = MediaSession(historyStore: PlaybackHistoryStore(storeURL: storeURL))
+        session1.open(url: mkvURL, autoPlay: true, restoreHistory: false)
+        XCTAssertEqual(session1.state, .playing)
+        let meta = try XCTUnwrap(session1.metadata)
+        XCTAssertEqual(meta.audioTracks.count, 2)
+        XCTAssertEqual(meta.subtitleTracks.count, 1)
+        XCTAssertGreaterThanOrEqual(session1.selectedSubtitleTrackID, 0)
+
+        let secondAudioID = meta.audioTracks[1].id
+
+        // Pump presentation until first frame arrives
+        let baseHost = CACurrentMediaTime()
+        var firstPTS: TimeInterval?
+        for i in 0..<25 {
+            if let f = session1.frameForPresentation(atHostTime: baseHost + Double(i) * 0.03) {
+                firstPTS = f.pts
+                break
+            }
+            Thread.sleep(forTimeInterval: 0.02)
+        }
+        let initialFramePTS = try XCTUnwrap(firstPTS)
+
+        // Disable embedded subtitles mid-playback
+        session1.selectSubtitleTrack(id: -1)
+        XCTAssertEqual(session1.selectedSubtitleTrackID, -1)
+
+        Thread.sleep(forTimeInterval: 0.25)
+        let postDisableHost = CACurrentMediaTime()
+        var laterPTS = initialFramePTS
+        for i in 0..<25 {
+            if let f = session1.frameForPresentation(atHostTime: postDisableHost + Double(i) * 0.04) {
+                laterPTS = max(laterPTS, f.pts)
+            }
+            Thread.sleep(forTimeInterval: 0.02)
+        }
+        XCTAssertGreaterThan(laterPTS, initialFramePTS + 0.05, "Video must keep advancing after turning subtitles off")
+        session1.close()
+
+        // B. Reopen with saved subtitleTrackID = -1 and non-default audioTrackID at resumePTS = 0
+        let historyStore = PlaybackHistoryStore(storeURL: storeURL)
+        historyStore.saveProgress(
+            for: mkvURL,
+            position: 0.0,
+            duration: meta.duration,
+            audioTrackID: secondAudioID,
+            subtitleTrackID: -1,
+            flushImmediately: true
+        )
+
+        let session2 = MediaSession(historyStore: historyStore)
+        session2.open(url: mkvURL, autoPlay: true, restoreHistory: true)
+        XCTAssertEqual(session2.state, .playing)
+        XCTAssertEqual(session2.selectedAudioTrackID, secondAudioID)
+        XCTAssertEqual(session2.selectedSubtitleTrackID, -1)
+
+        Thread.sleep(forTimeInterval: 0.30)
+        let reopenHost = CACurrentMediaTime()
+        var maxReopenPTS: TimeInterval = 0
+        for i in 0..<25 {
+            if let f = session2.frameForPresentation(atHostTime: reopenHost + Double(i) * 0.04) {
+                maxReopenPTS = max(maxReopenPTS, f.pts)
+            }
+            Thread.sleep(forTimeInterval: 0.02)
+        }
+        XCTAssertGreaterThan(maxReopenPTS, 0.1, "Video must continue streaming cleanly when reopening with saved audio track and subtitles off")
+        session2.close()
+    }
+
+    func testLetterboxTextSubtitleRendersInBottomLetterboxBar() throws {
+        let renderer = try XCTUnwrap(MetalVideoRenderer())
+
+        // Wide 21:9 (2560x1080) green frame rendered into a 16:9 (1920x1080) drawable
+        let videoWidth = 2560
+        let videoHeight = 1080
+        var pbOut: CVPixelBuffer?
+        let pbAttrs: [CFString: Any] = [
+            kCVPixelBufferMetalCompatibilityKey: true,
+            kCVPixelBufferIOSurfacePropertiesKey: [:] as [String: Any]
+        ]
+        let status = CVPixelBufferCreate(
+            kCFAllocatorDefault,
+            videoWidth,
+            videoHeight,
+            kCVPixelFormatType_32BGRA,
+            pbAttrs as CFDictionary,
+            &pbOut
+        )
+        XCTAssertEqual(status, kCVReturnSuccess)
+        let pb = try XCTUnwrap(pbOut)
+
+        CVPixelBufferLockBaseAddress(pb, [])
+        if let base = CVPixelBufferGetBaseAddress(pb)?.assumingMemoryBound(to: UInt8.self) {
+            let bpr = CVPixelBufferGetBytesPerRow(pb)
+            for y in 0..<videoHeight {
+                let row = base.advanced(by: y * bpr)
+                for x in 0..<videoWidth {
+                    row[x * 4 + 0] = 0    // B
+                    row[x * 4 + 1] = 200  // G
+                    row[x * 4 + 2] = 0    // R
+                    row[x * 4 + 3] = 255  // A
+                }
+            }
+        }
+        CVPixelBufferUnlockBaseAddress(pb, [])
+
+        let frame = DecodedVideoFrame(
+            storage: .pixelBuffer(PixelBufferBox(pb)),
+            pts: 0,
+            duration: 1.0 / 24.0,
+            epoch: 1,
+            width: videoWidth,
+            height: videoHeight,
+            isHardware: true,
+            bitDepth: 8,
+            colorInfo: .defaultSDR
+        )
+
+        let drawW = 1920
+        let drawH = 1080
+        let cue = SubtitleCue(startTime: 0, endTime: 5, text: "Bottom Letterbox Line 1\nBottom Letterbox Line 2")
+        let tex = try XCTUnwrap(
+            renderer.renderOffscreen(
+                frame: frame,
+                subtitleCue: cue,
+                targetSize: CGSize(width: drawW, height: drawH),
+                edrHeadroom: 1.0,
+                scalingMode: .bilinear,
+                aspectRatioMode: .original
+            )
+        )
+
+        var pixels = [Float16](repeating: 0, count: drawW * drawH * 4)
+        pixels.withUnsafeMutableBytes { raw in
+            tex.getBytes(
+                raw.baseAddress!,
+                bytesPerRow: drawW * 4 * MemoryLayout<Float16>.stride,
+                from: MTLRegionMake2D(0, 0, drawW, drawH),
+                mipmapLevel: 0
+            )
+        }
+
+        // Video scale Y is 0.75 -> video occupies rows 135..<945; bottom letterbox bar is rows 945..<1080.
+        var nonBlackPixelsInBottomBar = 0
+        for y in 950..<1075 {
+            for x in 400..<1520 {
+                let idx = (y * drawW + x) * 4
+                let r = Float(pixels[idx + 0])
+                let g = Float(pixels[idx + 1])
+                let b = Float(pixels[idx + 2])
+                if r > 0.1 || g > 0.1 || b > 0.1 {
+                    nonBlackPixelsInBottomBar += 1
+                }
+            }
+        }
+        XCTAssertGreaterThan(nonBlackPixelsInBottomBar, 100, "Expected rendered subtitle pixels inside bottom letterbox bar")
+
+        // Verify top letterbox bar stays black
+        let topBarIdx = (40 * drawW + (drawW / 2)) * 4
+        XCTAssertLessThan(Float(pixels[topBarIdx + 1]), 0.01)
+    }
+
+    func testHDR10PQReferenceWhiteAndHLGSanity() throws {
+        let renderer = try XCTUnwrap(MetalVideoRenderer())
+
+        func make10BitNeutralFrame(ySample16: UInt16, colorInfo: VideoColorInfo) throws -> DecodedVideoFrame {
+            let width = 64
+            let height = 64
+            var pbOut: CVPixelBuffer?
+            let status = CVPixelBufferCreate(
+                kCFAllocatorDefault,
+                width,
+                height,
+                kCVPixelFormatType_420YpCbCr10BiPlanarFullRange,
+                [kCVPixelBufferMetalCompatibilityKey: true] as CFDictionary,
+                &pbOut
+            )
+            XCTAssertEqual(status, kCVReturnSuccess)
+            let pb = try XCTUnwrap(pbOut)
+
+            CVPixelBufferLockBaseAddress(pb, [])
+            if let yRaw = CVPixelBufferGetBaseAddressOfPlane(pb, 0) {
+                let yPtr = yRaw.assumingMemoryBound(to: UInt16.self)
+                let yStride = CVPixelBufferGetBytesPerRowOfPlane(pb, 0) / MemoryLayout<UInt16>.stride
+                for y in 0..<height {
+                    for x in 0..<width {
+                        yPtr[y * yStride + x] = ySample16
+                    }
+                }
+            }
+            if let uvRaw = CVPixelBufferGetBaseAddressOfPlane(pb, 1) {
+                let uvPtr = uvRaw.assumingMemoryBound(to: UInt16.self)
+                let uvStride = CVPixelBufferGetBytesPerRowOfPlane(pb, 1) / MemoryLayout<UInt16>.stride
+                let uvHeight = CVPixelBufferGetHeightOfPlane(pb, 1)
+                let uvWidth = CVPixelBufferGetWidthOfPlane(pb, 1)
+                for y in 0..<uvHeight {
+                    for x in 0..<uvWidth {
+                        uvPtr[y * uvStride + x * 2 + 0] = 0x8000
+                        uvPtr[y * uvStride + x * 2 + 1] = 0x8000
+                    }
+                }
+            }
+            CVPixelBufferUnlockBaseAddress(pb, [])
+
+            return DecodedVideoFrame(
+                storage: .pixelBuffer(PixelBufferBox(pb)),
+                pts: 0,
+                duration: 1.0 / 24.0,
+                epoch: 1,
+                width: width,
+                height: height,
+                isHardware: true,
+                bitDepth: 10,
+                colorInfo: colorInfo
+            )
+        }
+
+        func readCenterRGB(_ tex: MTLTexture) -> (Float, Float, Float) {
+            var pixels = [Float16](repeating: 0, count: tex.width * tex.height * 4)
+            pixels.withUnsafeMutableBytes { raw in
+                tex.getBytes(
+                    raw.baseAddress!,
+                    bytesPerRow: tex.width * 4 * MemoryLayout<Float16>.stride,
+                    from: MTLRegionMake2D(0, 0, tex.width, tex.height),
+                    mipmapLevel: 0
+                )
+            }
+            let idx = ((tex.height / 2) * tex.width + (tex.width / 2)) * 4
+            return (Float(pixels[idx]), Float(pixels[idx + 1]), Float(pixels[idx + 2]))
+        }
+
+        // 1. 203-nit PQ (PQ = 0.58069 -> 16-bit normalized ~ 38055) at EDR headroom 2.0 maps near 1.0 linear SDR white.
+        let pqInfo = VideoColorInfo(
+            range: .full,
+            matrix: .bt2020,
+            transfer: .pq,
+            isWideGamutBT2020: true,
+            masteringMaxLuminance: 1000.0,
+            masteringMinLuminance: 0.005,
+            maxCLL: 1000,
+            maxFALL: 400
+        )
+        let pqFrame = try make10BitNeutralFrame(ySample16: 38_055, colorInfo: pqInfo)
+        let pqTex = try XCTUnwrap(renderer.renderOffscreen(frame: pqFrame, edrHeadroom: 2.0))
+        let pqRGB = readCenterRGB(pqTex)
+        XCTAssertEqual(pqRGB.0, 1.0, accuracy: 0.03)
+        XCTAssertEqual(pqRGB.1, 1.0, accuracy: 0.03)
+        XCTAssertEqual(pqRGB.2, 1.0, accuracy: 0.03)
+
+        // 2. HLG peak (0xFFFF full-range) at edrHeadroom 1.0 with high mastering metadata must NOT be double tone-mapped/crushed by BT.2390.
+        let hlgInfo = VideoColorInfo(
+            range: .full,
+            matrix: .bt2020,
+            transfer: .hlg,
+            isWideGamutBT2020: true,
+            masteringMaxLuminance: 4000.0,
+            masteringMinLuminance: 0.005,
+            maxCLL: 4000,
+            maxFALL: 1000
+        )
+        let hlgPeakFrame = try make10BitNeutralFrame(ySample16: 0xFFFF, colorInfo: hlgInfo)
+        let hlgTex = try XCTUnwrap(renderer.renderOffscreen(frame: hlgPeakFrame, edrHeadroom: 1.0))
+        let hlgRGB = readCenterRGB(hlgTex)
+        XCTAssertEqual(hlgRGB.1, 1.0, accuracy: 0.03, "HLG peak must reach display peak without BT.2390 crushing")
+    }
+
+    func testAudioOnlyPlaybackEndsAndTriggersCallback() throws {
+        let ffmpegPath = "/opt/homebrew/bin/ffmpeg"
+        try XCTSkipUnless(FileManager.default.isExecutableFile(atPath: ffmpegPath), "ffmpeg CLI not found")
+
+        let wavURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("luma_audio_only_\(UUID().uuidString).wav")
+        let storeURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("luma_audio_only_hist_\(UUID().uuidString).json")
+        defer {
+            try? FileManager.default.removeItem(at: wavURL)
+            try? FileManager.default.removeItem(at: storeURL)
+        }
+
+        let gen = Process()
+        gen.executableURL = URL(fileURLWithPath: ffmpegPath)
+        gen.arguments = [
+            "-y", "-loglevel", "error",
+            "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=1",
+            "-c:a", "pcm_s16le",
+            wavURL.path
+        ]
+        try gen.run()
+        gen.waitUntilExit()
+        XCTAssertEqual(gen.terminationStatus, 0)
+
+        let session = MediaSession(historyStore: PlaybackHistoryStore(storeURL: storeURL))
+        defer { session.close() }
+
+        let endedExp = expectation(description: "Audio-only playback ended callback fired")
+        session.onPlaybackEnded = {
+            endedExp.fulfill()
+        }
+
+        session.open(url: wavURL, autoPlay: true, restoreHistory: false)
+        XCTAssertEqual(session.state, .playing)
+        XCTAssertEqual(session.metadata?.videoTracks.count, 0)
+        XCTAssertEqual(session.metadata?.audioTracks.count, 1)
+
+        wait(for: [endedExp], timeout: 5.0)
+        XCTAssertEqual(session.state, .ended)
+    }
+
+    func testOffMainThreadMediaSessionDeallocation() throws {
+        let ffmpegPath = "/opt/homebrew/bin/ffmpeg"
+        try XCTSkipUnless(FileManager.default.isExecutableFile(atPath: ffmpegPath), "ffmpeg CLI not found")
+
+        let wavURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("luma_deinit_\(UUID().uuidString).wav")
+        let storeURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("luma_deinit_hist_\(UUID().uuidString).json")
+        defer {
+            try? FileManager.default.removeItem(at: wavURL)
+            try? FileManager.default.removeItem(at: storeURL)
+        }
+
+        let gen = Process()
+        gen.executableURL = URL(fileURLWithPath: ffmpegPath)
+        gen.arguments = [
+            "-y", "-loglevel", "error",
+            "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=2",
+            "-c:a", "pcm_s16le",
+            wavURL.path
+        ]
+        try gen.run()
+        gen.waitUntilExit()
+        XCTAssertEqual(gen.terminationStatus, 0)
+
+        final class Holder: @unchecked Sendable {
+            var session: MediaSession?
+        }
+
+        let holder = Holder()
+        holder.session = MediaSession(historyStore: PlaybackHistoryStore(storeURL: storeURL))
+        holder.session?.open(url: wavURL, autoPlay: true, restoreHistory: false)
+        XCTAssertEqual(holder.session?.state, .playing)
+
+        // Pump main runloop briefly so the UI timer is active, then drop last reference off the main thread.
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.15))
+
+        let deinitExp = expectation(description: "Off-main-thread deinit completed cleanly")
+        DispatchQueue.global(qos: .userInitiated).async {
+            holder.session = nil
+            deinitExp.fulfill()
+        }
+
+        wait(for: [deinitExp], timeout: 5.0)
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.1))
+    }
+
+    func testDemuxerSelectStreamPreservesUnchangedStreamEpochs() throws {
+        let ffmpegPath = "/opt/homebrew/bin/ffmpeg"
+        try XCTSkipUnless(FileManager.default.isExecutableFile(atPath: ffmpegPath), "ffmpeg CLI not found")
+
+        let mkvURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("luma_demux_select_\(UUID().uuidString).mkv")
+        let srtURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("luma_demux_select_\(UUID().uuidString).srt")
+        defer {
+            try? FileManager.default.removeItem(at: mkvURL)
+            try? FileManager.default.removeItem(at: srtURL)
+        }
+
+        try "1\n00:00:00,000 --> 00:00:04,000\nSample sub\n"
+            .write(to: srtURL, atomically: true, encoding: .utf8)
+
+        let gen = Process()
+        gen.executableURL = URL(fileURLWithPath: ffmpegPath)
+        gen.arguments = [
+            "-y", "-loglevel", "error",
+            "-f", "lavfi", "-i", "testsrc2=size=320x180:rate=24:duration=5",
+            "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=5",
+            "-f", "lavfi", "-i", "sine=frequency=880:sample_rate=48000:duration=5",
+            "-i", srtURL.path,
+            "-map", "0:v:0",
+            "-map", "1:a:0",
+            "-map", "2:a:0",
+            "-map", "3:s:0",
+            "-c:v", "libx264", "-preset", "ultrafast",
+            "-c:a", "aac", "-b:a", "64k",
+            "-c:s", "srt",
+            mkvURL.path
+        ]
+        try gen.run()
+        gen.waitUntilExit()
+        XCTAssertEqual(gen.terminationStatus, 0)
+
+        let demuxer = Demuxer(
+            videoPacketQueue: PacketQueue(maxBytes: 64 * 1024),
+            audioPacketQueue: PacketQueue(maxBytes: 32 * 1024),
+            subtitlePacketQueue: PacketQueue(maxBytes: 16 * 1024)
+        )
+        let meta = try demuxer.open(url: mkvURL)
+        XCTAssertEqual(meta.audioTracks.count, 2)
+        XCTAssertEqual(meta.subtitleTracks.count, 1)
+
+        let initialVideoEpoch = demuxer.videoPacketQueue.epoch
+        let initialAudioEpoch = demuxer.audioPacketQueue.epoch
+        let initialSubEpoch = demuxer.subtitlePacketQueue.epoch
+
+        demuxer.startReading()
+        defer { demuxer.close() }
+
+        // Select second audio track and turn subtitles off while demuxLoop is running
+        let newAudioEpoch = demuxer.selectStream(kind: .audio, streamIndex: meta.audioTracks[1].id)
+        let newSubEpoch = demuxer.selectStream(kind: .subtitle, streamIndex: -1)
+
+        XCTAssertGreaterThan(newAudioEpoch, initialAudioEpoch)
+        XCTAssertGreaterThan(newSubEpoch, initialSubEpoch)
+        XCTAssertEqual(demuxer.videoPacketQueue.epoch, initialVideoEpoch, "Changing audio/subtitle must not bump video epoch")
+
+        // Drain a few video packets and confirm subsequent demuxed video packets still arrive with matching epoch
+        var receivedMatchingVideoPackets = 0
+        for _ in 0..<40 {
+            switch demuxer.videoPacketQueue.pop() {
+            case .packet(let pkt):
+                XCTAssertEqual(pkt.epoch, initialVideoEpoch)
+                receivedMatchingVideoPackets += 1
+            case .eof, .aborted:
+                break
+            }
+            if receivedMatchingVideoPackets >= 25 {
+                break
+            }
+        }
+        XCTAssertGreaterThanOrEqual(receivedMatchingVideoPackets, 25)
     }
 }

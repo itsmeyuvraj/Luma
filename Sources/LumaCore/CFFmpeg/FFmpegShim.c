@@ -343,7 +343,7 @@ int ff_resample_to_mono_s16(
 
 int ff_resample_to_interleaved_float(
     SwrContext *swr,
-    const AVFrame *frame,
+    const AVFrame *_Nullable frame,
     float *out_buf,
     int max_out_frames,
     int *out_frames
@@ -364,6 +364,21 @@ int ff_resample_to_interleaved_float(
 
     *out_frames = converted;
     return 0;
+}
+
+void ff_flush_resampler(SwrContext *swr) {
+    if (!swr) {
+        return;
+    }
+    while (swr_get_delay(swr, 48000) > 0) {
+        uint8_t discard[4096];
+        uint8_t *out_planes[1] = { discard };
+        int out_frames = (int)(sizeof(discard) / (sizeof(float) * 2));
+        int converted = swr_convert(swr, out_planes, out_frames, NULL, 0);
+        if (converted <= 0) {
+            break;
+        }
+    }
 }
 
 int ff_sws_scale_frame_to_bgra(
@@ -463,22 +478,36 @@ void ff_atomic_i64_store_release(FFAtomicInt64 *a, int64_t val) {
     atomic_store_explicit(&a->value, val, memory_order_release);
 }
 
+void ff_atomic_u64_init(FFAtomicUInt64 *a, uint64_t initial) {
+    atomic_init(&a->value, initial);
+}
+
+uint64_t ff_atomic_u64_load_acquire(const FFAtomicUInt64 *a) {
+    return atomic_load_explicit((_Atomic uint64_t *)&a->value, memory_order_acquire);
+}
+
+void ff_atomic_u64_store_release(FFAtomicUInt64 *a, uint64_t val) {
+    atomic_store_explicit(&a->value, val, memory_order_release);
+}
+
 void ff_audio_clock_init(FFAudioClockSnapshot *snap) {
     atomic_init(&snap->seq, 0);
     snap->total_frames_written = 0;
     snap->end_pts_seconds = 0.0;
+    snap->epoch = 0;
 }
 
-void ff_audio_clock_update(FFAudioClockSnapshot *snap, int64_t total_frames_written, double end_pts_seconds) {
+void ff_audio_clock_update(FFAudioClockSnapshot *snap, int64_t total_frames_written, double end_pts_seconds, uint64_t epoch) {
     uint64_t seq = atomic_load_explicit(&snap->seq, memory_order_relaxed);
-    atomic_store_explicit(&snap->seq, seq + 1, memory_order_release);
-    atomic_thread_fence(memory_order_release);
+    atomic_store_explicit(&snap->seq, seq + 1, memory_order_relaxed);
+    atomic_thread_fence(memory_order_seq_cst);
     snap->total_frames_written = total_frames_written;
     snap->end_pts_seconds = end_pts_seconds;
+    snap->epoch = epoch;
     atomic_store_explicit(&snap->seq, seq + 2, memory_order_release);
 }
 
-void ff_audio_clock_read(const FFAudioClockSnapshot *snap, int64_t *out_written, double *out_end_pts) {
+void ff_audio_clock_read(const FFAudioClockSnapshot *snap, int64_t *out_written, double *out_end_pts, uint64_t *_Nullable out_epoch) {
     for (;;) {
         uint64_t seq1 = atomic_load_explicit((_Atomic uint64_t *)&snap->seq, memory_order_acquire);
         if (seq1 & 1ULL) {
@@ -486,11 +515,15 @@ void ff_audio_clock_read(const FFAudioClockSnapshot *snap, int64_t *out_written,
         }
         int64_t written = snap->total_frames_written;
         double pts = snap->end_pts_seconds;
+        uint64_t epoch = snap->epoch;
         atomic_thread_fence(memory_order_acquire);
         uint64_t seq2 = atomic_load_explicit((_Atomic uint64_t *)&snap->seq, memory_order_acquire);
         if (seq1 == seq2) {
             *out_written = written;
             *out_end_pts = pts;
+            if (out_epoch) {
+                *out_epoch = epoch;
+            }
             return;
         }
     }

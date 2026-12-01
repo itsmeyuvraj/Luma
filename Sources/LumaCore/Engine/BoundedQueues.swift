@@ -26,6 +26,12 @@ public final class PacketQueue: @unchecked Sendable {
         return packets.count
     }
 
+    public var reachedEOF: Bool {
+        condition.lock()
+        defer { condition.unlock() }
+        return isEOF && packets.isEmpty
+    }
+
     public func push(_ packet: AVPacketBox) -> Bool {
         condition.lock()
         defer { condition.unlock() }

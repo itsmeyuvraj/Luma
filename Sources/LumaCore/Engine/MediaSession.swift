@@ -4,6 +4,13 @@ import IOKit.pwr_mgt
 import Observation
 import QuartzCore
 
+private struct UncheckedSendableBox<T>: @unchecked Sendable {
+    let value: T
+    init(_ value: T) {
+        self.value = value
+    }
+}
+
 @Observable
 public final class MediaSession: @unchecked Sendable {
     public private(set) var state: PlaybackState = .idle
@@ -57,8 +64,12 @@ public final class MediaSession: @unchecked Sendable {
     @ObservationIgnored private var liveStreamLatestPTS: TimeInterval = 0
     @ObservationIgnored private var liveStreamGeneration: UInt64 = 0
 
+    @ObservationIgnored private let lifecycleLock = NSLock()
+    @ObservationIgnored private let timerLock = NSLock()
+    @ObservationIgnored private let sleepAssertionLock = NSLock()
     @ObservationIgnored private let frameStateLock = NSLock()
     @ObservationIgnored private var openGeneration: UInt64 = 0
+    @ObservationIgnored private var activeAudioEpoch: UInt64 = 0
     @ObservationIgnored private var hasAudioStream = false
     @ObservationIgnored private var hasVideoStream = false
     @ObservationIgnored private var lastPresentedFrame: DecodedVideoFrame?
@@ -118,7 +129,7 @@ public final class MediaSession: @unchecked Sendable {
     }
 
     deinit {
-        close()
+        teardownPipeline(updatePublishedState: false, persistProgress: false)
         historyStore.flush()
     }
 
@@ -127,19 +138,48 @@ public final class MediaSession: @unchecked Sendable {
         historyStore.flush()
     }
 
+    @discardableResult
+    public func beginOpenRequest() -> UInt64 {
+        bumpOpenGeneration()
+    }
+
     public func open(url: URL, autoPlay: Bool = true, restoreHistory: Bool = true) {
-        close()
-        let currentOpenGen = bumpOpenGeneration()
+        let gen = bumpOpenGeneration()
+        performOpen(url: url, autoPlay: autoPlay, restoreHistory: restoreHistory, generation: gen)
+    }
+
+    public func open(url: URL, autoPlay: Bool = true, restoreHistory: Bool = true, expectedGeneration: UInt64) {
+        performOpen(url: url, autoPlay: autoPlay, restoreHistory: restoreHistory, generation: expectedGeneration)
+    }
+
+    private func performOpen(
+        url: URL,
+        autoPlay: Bool,
+        restoreHistory: Bool,
+        generation currentOpenGen: UInt64
+    ) {
+        lifecycleLock.lock()
+        defer { lifecycleLock.unlock() }
+
+        guard isCurrentOpenGeneration(currentOpenGen) else { return }
+
+        teardownPipeline(updatePublishedState: false, persistProgress: true)
         updateUI {
+            guard self.isCurrentOpenGeneration(currentOpenGen) else { return }
+            self.resetTransientPublishedState()
             self.state = .loading
             self.currentTime = 0
             self.duration = 0
-            self.activeSubtitleCue = nil
             self.stats = .empty
         }
 
         do {
             let meta = try demuxer.open(url: url)
+            guard isCurrentOpenGeneration(currentOpenGen) else {
+                demuxer.close()
+                return
+            }
+
             let savedEntry = restoreHistory ? historyStore.entry(for: url) : nil
 
             let vIdx = demuxer.activeVideoStreamIndex
@@ -163,33 +203,43 @@ public final class MediaSession: @unchecked Sendable {
                 }
             }
 
-            let epoch = demuxer.videoPacketQueue.epoch
+            let vEpoch = demuxer.videoPacketQueue.epoch
+            let aEpoch = demuxer.audioPacketQueue.epoch
+            let sEpoch = demuxer.subtitlePacketQueue.epoch
 
             var videoTrackInfo: MediaTrackInfo?
             var audioTrackInfo: MediaTrackInfo?
+            var hasVideo = false
+            var hasAudio = false
 
             if vIdx >= 0, let vStream = demuxer.streamPointer(at: vIdx) {
-                try videoDecoder.configure(stream: vStream, epoch: epoch, allowHardware: true)
-                hasVideoStream = true
+                try videoDecoder.configure(stream: vStream, epoch: vEpoch, allowHardware: true)
+                hasVideo = true
                 videoTrackInfo = meta.videoTracks.first(where: { $0.id == vIdx })
-            } else {
-                hasVideoStream = false
             }
 
             if aIdx >= 0, let aStream = demuxer.streamPointer(at: aIdx) {
-                try audioDecoder.configure(stream: aStream, epoch: epoch)
-                hasAudioStream = true
+                try audioDecoder.configure(stream: aStream, epoch: aEpoch)
+                setActiveAudioEpoch(aEpoch)
+                hasAudio = true
                 audioTrackInfo = meta.audioTracks.first(where: { $0.id == aIdx })
             } else {
-                hasAudioStream = false
+                setActiveAudioEpoch(0)
             }
 
+            setStreamPresence(hasVideo: hasVideo, hasAudio: hasAudio)
+
             if sIdx >= 0, let sStream = demuxer.streamPointer(at: sIdx) {
-                try? subtitleEngine.configureEmbedded(stream: sStream, epoch: epoch)
+                try? subtitleEngine.configureEmbedded(stream: sStream, epoch: sEpoch)
                 subtitleEngine.startEmbeddedDecoder()
             }
 
-            loadMatchingDirectExternalSubtitle(for: url)
+            guard isCurrentOpenGeneration(currentOpenGen) else {
+                teardownPipeline(updatePublishedState: false, persistProgress: false)
+                return
+            }
+
+            loadMatchingDirectExternalSubtitle(for: url, generation: currentOpenGen)
 
             currentVideoCodecName = videoTrackInfo?.codecName.uppercased() ?? "-"
             currentAudioCodecName = audioTrackInfo?.codecName.uppercased() ?? "-"
@@ -209,16 +259,21 @@ public final class MediaSession: @unchecked Sendable {
                 performSeek(to: resumePTS, tolerance: 0.08)
             }
 
+            guard isCurrentOpenGeneration(currentOpenGen) else {
+                teardownPipeline(updatePublishedState: false, persistProgress: false)
+                return
+            }
+
             demuxer.startReading()
-            if hasVideoStream { videoDecoder.start() }
-            if hasAudioStream { audioDecoder.start() }
+            if hasVideo { videoDecoder.start() }
+            if hasAudio { audioDecoder.start() }
 
             if autoPlay {
-                if hasAudioStream { audioEngine.start() }
+                if hasAudio { audioEngine.start() }
                 updateSleepAssertion(preventSleep: true)
             }
 
-            if hasVideoStream {
+            if hasVideo {
                 thumbnailGenerator.open(url: url, targetWidth: 240)
             }
 
@@ -238,6 +293,7 @@ public final class MediaSession: @unchecked Sendable {
             )
             let updatedRecents = historyStore.recentEntries()
             updateUI {
+                guard self.isCurrentOpenGeneration(currentOpenGen) else { return }
                 self.metadata = meta
                 self.duration = meta.duration
                 self.currentTime = resumePTS
@@ -251,22 +307,37 @@ public final class MediaSession: @unchecked Sendable {
                 self.currentChapter = self.chapter(at: resumePTS, in: meta.chapters)
                 self.recentFiles = updatedRecents
                 self.state = autoPlay ? .playing : .paused
-                self.startUITimer()
+                self.startUITimer(expectedGeneration: currentOpenGen)
             }
 
             scheduleAsyncExternalSubtitleDiscovery(for: url, generation: currentOpenGen)
         } catch {
-            close()
+            teardownPipeline(updatePublishedState: false, persistProgress: false)
+            let errMessage = error.localizedDescription
             updateUI {
-                self.state = .failed(error.localizedDescription)
+                guard self.isCurrentOpenGeneration(currentOpenGen) else { return }
+                self.resetTransientPublishedState()
+                self.state = .failed(errMessage)
             }
         }
     }
 
     public func close() {
-        _ = bumpOpenGeneration()
-        cancelAISubtitles()
-        persistPlaybackProgress()
+        let closeGen = bumpOpenGeneration()
+        lifecycleLock.lock()
+        defer { lifecycleLock.unlock() }
+        teardownPipeline(updatePublishedState: true, persistProgress: true, expectedGeneration: closeGen)
+    }
+
+    private func teardownPipeline(
+        updatePublishedState: Bool,
+        persistProgress: Bool,
+        expectedGeneration: UInt64? = nil
+    ) {
+        cancelAISubtitles(updatePublishedState: updatePublishedState, expectedGeneration: expectedGeneration)
+        if persistProgress {
+            persistPlaybackProgress()
+        }
         updateSleepAssertion(preventSleep: false)
         stopUITimer()
 
@@ -281,33 +352,42 @@ public final class MediaSession: @unchecked Sendable {
         subtitleEngine.finishStopEmbeddedDecoder()
         thumbnailGenerator.close()
         demuxer.finishClose()
-        audioRingBuffer.reset(initialPTS: 0)
+        audioRingBuffer.reset(initialPTS: 0, epoch: 0)
 
         setLastPresentedFrame(nil)
-        hasAudioStream = false
-        hasVideoStream = false
+        setStreamPresence(hasVideo: false, hasAudio: false)
+        setActiveAudioEpoch(0)
+
+        guard updatePublishedState else { return }
 
         let updatedRecents = historyStore.recentEntries()
         updateUI {
-            self.metadata = nil
-            self.activeSubtitleCue = nil
-            self.currentChapter = nil
-            self.subtitleDelay = 0.0
-            self.audioDelay = 0.0
-            self.loopStart = nil
-            self.loopEnd = nil
-            self.selectedVideoTrackID = -1
-            self.selectedAudioTrackID = -1
-            self.selectedSubtitleTrackID = -1
-            self.externalSubtitleURL = nil
-            self.externalSubtitleTracks = []
-            self.generatedSubtitleLabel = nil
-            self.aiSubtitleProgress = nil
-            self.aiSubtitleError = nil
-            self.aspectRatioMode = .original
+            if let expectedGeneration, !self.isCurrentOpenGeneration(expectedGeneration) {
+                return
+            }
+            self.resetTransientPublishedState()
             self.recentFiles = updatedRecents
             self.state = .idle
         }
+    }
+
+    private func resetTransientPublishedState() {
+        metadata = nil
+        activeSubtitleCue = nil
+        currentChapter = nil
+        subtitleDelay = 0.0
+        audioDelay = 0.0
+        loopStart = nil
+        loopEnd = nil
+        selectedVideoTrackID = -1
+        selectedAudioTrackID = -1
+        selectedSubtitleTrackID = -1
+        externalSubtitleURL = nil
+        externalSubtitleTracks = []
+        generatedSubtitleLabel = nil
+        aiSubtitleProgress = nil
+        aiSubtitleError = nil
+        aspectRatioMode = .original
     }
 
     public func refreshRecentFiles() {
@@ -333,7 +413,7 @@ public final class MediaSession: @unchecked Sendable {
             seek(to: 0)
         }
         clock.setPaused(false)
-        if hasAudioStream { audioEngine.start() }
+        if getStreamPresence().hasAudio { audioEngine.start() }
         updateSleepAssertion(preventSleep: true)
         updateUI { self.state = .playing }
     }
@@ -383,7 +463,7 @@ public final class MediaSession: @unchecked Sendable {
     }
 
     public func stepForwardFrame() {
-        guard hasVideoStream else { return }
+        guard getStreamPresence().hasVideo else { return }
         if state == .playing {
             pause()
         }
@@ -398,7 +478,7 @@ public final class MediaSession: @unchecked Sendable {
     }
 
     public func stepBackwardFrame() {
-        guard hasVideoStream, metadata != nil else { return }
+        guard getStreamPresence().hasVideo, metadata != nil else { return }
         if state == .playing {
             pause()
         }
@@ -505,15 +585,23 @@ public final class MediaSession: @unchecked Sendable {
         guard let meta = metadata,
               let track = meta.audioTracks.first(where: { $0.id == streamID }) else { return }
 
+        let wasPlaying = (state == .playing)
         let targetTime = clock.currentMediaTime()
+        audioEngine.stop()
         audioDecoder.stop()
         let newEpoch = demuxer.selectStream(kind: .audio, streamIndex: streamID)
         if let stream = demuxer.streamPointer(at: streamID) {
             try? audioDecoder.configure(stream: stream, epoch: newEpoch)
+            setActiveAudioEpoch(newEpoch)
             audioDecoder.start()
             performSeek(to: targetTime, tolerance: 0.04)
+            if wasPlaying {
+                audioEngine.start()
+            }
             currentAudioCodecName = track.codecName.uppercased()
             updateUI { self.selectedAudioTrackID = streamID }
+        } else if wasPlaying {
+            audioEngine.start()
         }
     }
 
@@ -570,6 +658,10 @@ public final class MediaSession: @unchecked Sendable {
     }
 
     public func cancelAISubtitles() {
+        cancelAISubtitles(updatePublishedState: true, expectedGeneration: nil)
+    }
+
+    private func cancelAISubtitles(updatePublishedState: Bool, expectedGeneration: UInt64?) {
         aiTask?.cancel()
         aiTask = nil
         liveAILock.lock()
@@ -577,8 +669,12 @@ public final class MediaSession: @unchecked Sendable {
         liveAISourceLocale = nil
         liveAITargetLanguage = nil
         liveAILock.unlock()
+        guard updatePublishedState else { return }
         onLiveAICancelled?()
         updateUI {
+            if let expectedGeneration, !self.isCurrentOpenGeneration(expectedGeneration) {
+                return
+            }
             self.isLiveAIActive = false
             self.aiSubtitleProgress = nil
         }
@@ -1203,7 +1299,7 @@ public final class MediaSession: @unchecked Sendable {
         at seconds: TimeInterval,
         completion: @escaping @Sendable (TimeInterval, NSImage?) -> Void
     ) {
-        guard hasVideoStream else {
+        guard getStreamPresence().hasVideo else {
             completion(seconds, nil)
             return
         }
@@ -1218,7 +1314,8 @@ public final class MediaSession: @unchecked Sendable {
 
     /// Called on every display link tick by MetalVideoView to pick the exact frame to present.
     public func frameForPresentation(atHostTime hostTime: CFTimeInterval) -> DecodedVideoFrame? {
-        guard hasVideoStream else { return nil }
+        let (hasVideo, hasAudio) = getStreamPresence()
+        guard hasVideo else { return nil }
 
         if clock.isPaused {
             if getLastPresentedFrame() == nil, let initial = videoDecoder.frameQueue.popIfAvailable() {
@@ -1227,18 +1324,15 @@ public final class MediaSession: @unchecked Sendable {
             return getLastPresentedFrame()
         }
 
-        if hasAudioStream, let audioPTS = audioEngine.currentAudioClockPTS() {
-            clock.syncToAudioClock(audioPTS: audioPTS + audioDelay, hostTime: hostTime)
+        let audioEpoch = getActiveAudioEpoch()
+        if hasAudio, let audioPTS = audioEngine.currentAudioClockPTS(expectedEpoch: audioEpoch) {
+            clock.syncToAudioClock(audioPTS: audioPTS + audioDelay, hostTime: CACurrentMediaTime())
         }
 
         let targetPTS = clock.currentMediaTime(atHostTime: hostTime)
 
-        if let a = loopStart, let b = loopEnd, targetPTS >= b, (hostTime - lastLoopSeekHostTime) > 0.35 {
-            lastLoopSeekHostTime = hostTime
-            DispatchQueue.main.async { [weak self] in
-                self?.seek(to: a)
-            }
-        }
+        _ = evaluateABLoop(targetPTS: targetPTS, hostTime: hostTime)
+
         var frameToShow = getLastPresentedFrame()
         var presentedNewFrame = false
 
@@ -1274,7 +1368,10 @@ public final class MediaSession: @unchecked Sendable {
         }
 
         if videoDecoder.frameQueue.reachedEOF && state == .playing {
-            let audioDrained = !hasAudioStream || audioRingBuffer.availableToReadFrames == 0
+            let audioDrained = !hasAudio ||
+                (demuxer.audioPacketQueue.reachedEOF &&
+                 audioDecoder.reachedEOF &&
+                 audioRingBuffer.availableToReadFrames == 0)
             if audioDrained && (duration <= 0 || targetPTS >= duration - 0.15) {
                 clock.setPaused(true, hostTime: hostTime)
                 audioEngine.pause()
@@ -1296,21 +1393,106 @@ public final class MediaSession: @unchecked Sendable {
         return subtitleEngine.activeCue(at: t, delay: subtitleDelay)
     }
 
-    private func startUITimer() {
-        stopUITimer()
-        let timer = Timer(timeInterval: 0.1, repeats: true) { [weak self] _ in
-            self?.refreshUIState()
+    private func startUITimer(expectedGeneration: UInt64? = nil) {
+        let work: @Sendable () -> Void = { [weak self] in
+            guard let self else { return }
+            if let expectedGeneration, !self.isCurrentOpenGeneration(expectedGeneration) {
+                return
+            }
+            self.timerLock.lock()
+            let existing = self.uiRefreshTimer
+            self.uiRefreshTimer = nil
+            self.timerLock.unlock()
+            existing?.invalidate()
+
+            let timer = Timer(timeInterval: 0.1, repeats: true) { [weak self] _ in
+                self?.refreshUIState()
+            }
+            RunLoop.main.add(timer, forMode: .common)
+            self.timerLock.lock()
+            self.uiRefreshTimer = timer
+            self.timerLock.unlock()
         }
-        RunLoop.main.add(timer, forMode: .common)
-        uiRefreshTimer = timer
+        if Thread.isMainThread {
+            work()
+        } else {
+            DispatchQueue.main.async(execute: work)
+        }
     }
 
     private func stopUITimer() {
-        uiRefreshTimer?.invalidate()
+        timerLock.lock()
+        let timer = uiRefreshTimer
         uiRefreshTimer = nil
+        timerLock.unlock()
+
+        guard let timer else { return }
+        if Thread.isMainThread {
+            timer.invalidate()
+        } else {
+            let box = UncheckedSendableBox(timer)
+            DispatchQueue.main.async {
+                box.value.invalidate()
+            }
+        }
+    }
+
+    private func evaluateABLoop(targetPTS: TimeInterval, hostTime: CFTimeInterval) -> Bool {
+        guard let a = loopStart, let b = loopEnd, targetPTS >= b else { return false }
+        frameStateLock.lock()
+        let shouldSeek = (hostTime - lastLoopSeekHostTime) > 0.35
+        if shouldSeek {
+            lastLoopSeekHostTime = hostTime
+        }
+        frameStateLock.unlock()
+        guard shouldSeek else { return false }
+
+        if Thread.isMainThread {
+            seek(to: a)
+        } else {
+            DispatchQueue.main.async { [weak self] in
+                self?.seek(to: a)
+            }
+        }
+        return true
+    }
+
+    private func tickAudioOnlyPlayback() {
+        let hostTime = CACurrentMediaTime()
+        let epoch = getActiveAudioEpoch()
+        if let audioPTS = audioEngine.currentAudioClockPTS(expectedEpoch: epoch) {
+            clock.syncToAudioClock(audioPTS: audioPTS + audioDelay, hostTime: hostTime)
+        }
+
+        let targetPTS = clock.currentMediaTime(atHostTime: hostTime)
+        if evaluateABLoop(targetPTS: targetPTS, hostTime: hostTime) {
+            return
+        }
+
+        if demuxer.audioPacketQueue.reachedEOF &&
+           audioDecoder.reachedEOF &&
+           audioRingBuffer.availableToReadFrames == 0 {
+            clock.setPaused(true, hostTime: hostTime)
+            audioEngine.pause()
+            updateSleepAssertion(preventSleep: false)
+            let endedCallback = onPlaybackEnded
+            updateUI {
+                self.state = .ended
+                if self.duration > 0 { self.currentTime = self.duration }
+                endedCallback?()
+            }
+        }
     }
 
     private func refreshUIState() {
+        let (hasVideo, hasAudio) = getStreamPresence()
+        if !hasVideo && hasAudio && state == .playing {
+            tickAudioOnlyPlayback()
+            if state == .ended {
+                return
+            }
+        }
+
         let nowPTS = clock.currentMediaTime()
         let cue = subtitleEngine.activeCue(at: nowPTS, delay: subtitleDelay)
         let frame = getLastPresentedFrame()
@@ -1355,6 +1537,7 @@ public final class MediaSession: @unchecked Sendable {
     private func performSeek(to targetSeconds: TimeInterval, tolerance: TimeInterval) {
         _ = demuxer.requestSeek(to: targetSeconds) { [weak self] committedTarget, newEpoch in
             guard let self else { return }
+            self.setActiveAudioEpoch(newEpoch)
             self.videoDecoder.flushForSeek(newEpoch: newEpoch, discardUntil: committedTarget, tolerance: tolerance)
             self.audioDecoder.flushForSeek(newEpoch: newEpoch, discardUntil: committedTarget)
             self.subtitleEngine.flushForSeek(newEpoch: newEpoch)
@@ -1376,6 +1559,33 @@ public final class MediaSession: @unchecked Sendable {
         return matches
     }
 
+    private func getActiveAudioEpoch() -> UInt64 {
+        frameStateLock.lock()
+        let epoch = activeAudioEpoch
+        frameStateLock.unlock()
+        return epoch
+    }
+
+    private func setActiveAudioEpoch(_ epoch: UInt64) {
+        frameStateLock.lock()
+        activeAudioEpoch = epoch
+        frameStateLock.unlock()
+    }
+
+    private func getStreamPresence() -> (hasVideo: Bool, hasAudio: Bool) {
+        frameStateLock.lock()
+        let result = (hasVideoStream, hasAudioStream)
+        frameStateLock.unlock()
+        return result
+    }
+
+    private func setStreamPresence(hasVideo: Bool, hasAudio: Bool) {
+        frameStateLock.lock()
+        hasVideoStream = hasVideo
+        hasAudioStream = hasAudio
+        frameStateLock.unlock()
+    }
+
     private func persistPlaybackProgress() {
         guard let meta = metadata else { return }
         let pos = clock.currentMediaTime()
@@ -1395,7 +1605,7 @@ public final class MediaSession: @unchecked Sendable {
         chapters.last(where: { time >= $0.startTime })
     }
 
-    private func loadMatchingDirectExternalSubtitle(for videoURL: URL) {
+    private func loadMatchingDirectExternalSubtitle(for videoURL: URL, generation: UInt64) {
         guard videoURL.isFileURL else { return }
 
         let baseURL = videoURL.deletingPathExtension()
@@ -1407,7 +1617,10 @@ public final class MediaSession: @unchecked Sendable {
         ]
         for candidate in preferred where FileManager.default.fileExists(atPath: candidate.path) {
             if (try? subtitleEngine.loadExternalFile(at: candidate)) != nil {
-                updateUI { self.externalSubtitleURL = candidate }
+                updateUI {
+                    guard self.isCurrentOpenGeneration(generation) else { return }
+                    self.externalSubtitleURL = candidate
+                }
                 return
             }
         }
@@ -1495,6 +1708,8 @@ public final class MediaSession: @unchecked Sendable {
     }
 
     private func updateSleepAssertion(preventSleep: Bool) {
+        sleepAssertionLock.lock()
+        defer { sleepAssertionLock.unlock() }
         if preventSleep {
             guard !hasSleepAssertion else { return }
             var id: IOPMAssertionID = 0

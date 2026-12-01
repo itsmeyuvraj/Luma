@@ -72,6 +72,8 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate {
     private var trackingArea: NSTrackingArea?
     private var savedNormalWindowFrame: NSRect?
     private var areWindowButtonsHidden = false
+    private let lifecycleQueue = DispatchQueue(label: "com.luma.player.lifecycle", qos: .userInitiated)
+    private var openRequestCounter: UInt64 = 0
 
     init() {
         let visibleFrame = NSScreen.main?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
@@ -165,11 +167,19 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate {
 
     private func playURL(_ url: URL, restoreHistory: Bool = true) {
         revealHUDTemporarily()
+        openRequestCounter &+= 1
+        let requestID = openRequestCounter
         let activeSession = session
-        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            activeSession.open(url: url, autoPlay: true, restoreHistory: restoreHistory)
+        let expectedGeneration = activeSession.beginOpenRequest()
+        lifecycleQueue.async { [weak self] in
+            activeSession.open(
+                url: url,
+                autoPlay: true,
+                restoreHistory: restoreHistory,
+                expectedGeneration: expectedGeneration
+            )
             DispatchQueue.main.async { [weak self] in
-                guard let self else { return }
+                guard let self, self.openRequestCounter == requestID else { return }
                 self.adaptWindowAspectRatioIfNeeded()
                 if restoreHistory, activeSession.currentTime > 3.0 {
                     self.showToast("Resumed at \(Self.formatShortTime(activeSession.currentTime))")
@@ -784,6 +794,7 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate {
     }
 
     func windowWillClose(_ notification: Notification) {
+        openRequestCounter &+= 1
         if let monitor = keyMonitor {
             NSEvent.removeMonitor(monitor)
             keyMonitor = nil

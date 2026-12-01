@@ -154,6 +154,9 @@ public final class MetalVideoRenderer: @unchecked Sendable {
 
         commandBuffer.present(drawable)
         commandBuffer.commit()
+        if let cache = textureCache {
+            CVMetalTextureCacheFlush(cache, 0)
+        }
     }
 
     /// Renders a decoded frame into an offscreen rgba16Float MTLTexture (for GPU tests and HDR screenshots).
@@ -207,6 +210,9 @@ public final class MetalVideoRenderer: @unchecked Sendable {
 
         commandBuffer.commit()
         commandBuffer.waitUntilCompleted()
+        if let cache = textureCache {
+            CVMetalTextureCacheFlush(cache, 0)
+        }
         return outTexture
     }
 
@@ -359,7 +365,7 @@ public final class MetalVideoRenderer: @unchecked Sendable {
             masteringMaxNits: max(100.0, contentPeak),
             hasSubtitle: hasSub,
             subtitleRect: subRect,
-            subtitleNitsScale: 1.4
+            subtitleNitsScale: edrHeadroom > 1.05 ? 1.4 : 1.0
         )
 
         guard let encoder = commandBuffer.makeRenderCommandEncoder(descriptor: renderPass) else {
@@ -374,6 +380,19 @@ public final class MetalVideoRenderer: @unchecked Sendable {
         encoder.setFragmentTexture(subtitleTexture ?? bound.tex0, index: 3)
         encoder.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
         encoder.endEncoding()
+
+        let retainedRefs = UncheckedCVTextureRefs(bound.cvRefs)
+        let retainedFrame = frame
+        commandBuffer.addCompletedHandler { _ in
+            _ = (retainedRefs, retainedFrame)
+        }
+    }
+
+    private struct UncheckedCVTextureRefs: @unchecked Sendable {
+        let refs: [CVMetalTexture]
+        init(_ refs: [CVMetalTexture]) {
+            self.refs = refs
+        }
     }
 
     private struct BoundPlaneTextures {

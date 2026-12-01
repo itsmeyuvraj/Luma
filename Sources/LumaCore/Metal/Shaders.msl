@@ -41,12 +41,11 @@ vertex VertexOut videoVertexShader(
     };
 
     float2 quadPos = positions[vertexID];
-    float2 scaledPos = quadPos * uniforms.videoScale;
 
     VertexOut out;
-    out.position = float4(scaledPos, 0.0, 1.0);
+    out.position = float4(quadPos, 0.0, 1.0);
     out.texCoord = texCoords[vertexID];
-    out.screenUV = float2(scaledPos.x * 0.5 + 0.5, 0.5 - scaledPos.y * 0.5);
+    out.screenUV = float2(quadPos.x * 0.5 + 0.5, 0.5 - quadPos.y * 0.5);
     return out;
 }
 
@@ -186,7 +185,7 @@ static float3 pqEOTFToLinearSDRUnits(float3 pq) {
     float3 num = max(p - c1, 0.0);
     float3 den = max(c2 - c3 * p, 1e-6);
     float3 nits = 10000.0 * pow(num / den, 1.0 / m1);
-    return nits / 100.0;
+    return nits / 203.0;
 }
 
 static float3 hlgEOTFToLinearSDRUnits(float3 hlg, float peakSDRUnits) {
@@ -200,7 +199,7 @@ static float3 hlgEOTFToLinearSDRUnits(float3 hlg, float peakSDRUnits) {
         scene[i] = (v <= 0.5) ? ((v * v) / 3.0) : ((exp((v - c) / a) + b) / 12.0);
     }
     float lum = dot(scene, float3(0.2627, 0.6780, 0.0593));
-    float gamma = 1.2 + 0.42 * log10(max(peakSDRUnits * 100.0 / 1000.0, 0.1));
+    float gamma = 1.2 + 0.42 * log10(max(peakSDRUnits * 203.0 / 1000.0, 0.1));
     float scale = (lum > 1e-6) ? pow(lum, gamma - 1.0) : 1.0;
     return scene * scale * peakSDRUnits;
 }
@@ -229,7 +228,7 @@ static float3 convertGamutToDisplayP3(float3 linearRGB, int isBT2020) {
 
 static float3 toneMapBT2390(float3 linearP3, float headroom, float contentPeakNits) {
     float maxDisplay = max(1.0, headroom);
-    float displayPeakNits = maxDisplay * 100.0;
+    float displayPeakNits = maxDisplay * 203.0;
     float sourcePeakNits = max(displayPeakNits, contentPeakNits);
 
     if (sourcePeakNits <= displayPeakNits + 1.0) {
@@ -241,7 +240,7 @@ static float3 toneMapBT2390(float3 linearP3, float headroom, float contentPeakNi
         return float3(0.0);
     }
 
-    float lumNits = lumSDR * 100.0;
+    float lumNits = lumSDR * 203.0;
     float pqSourcePeak = max(linearNitsToPQ(sourcePeakNits), 1e-4);
     float pqDisplayPeak = linearNitsToPQ(displayPeakNits) / pqSourcePeak;
     float e1 = clamp(linearNitsToPQ(lumNits) / pqSourcePeak, 0.0, 1.0);
@@ -261,8 +260,8 @@ static float3 toneMapBT2390(float3 linearP3, float headroom, float contentPeakNi
         e2 = e1 * pqDisplayPeak;
     }
 
-    float mappedNits = pqEOTFToLinearSDRUnits(float3(e2 * pqSourcePeak)).x * 100.0;
-    float mappedSDR = clamp(mappedNits / 100.0, 0.0, maxDisplay);
+    float mappedNits = pqEOTFToLinearSDRUnits(float3(e2 * pqSourcePeak)).x * 203.0;
+    float mappedSDR = clamp(mappedNits / 203.0, 0.0, maxDisplay);
     float scale = mappedSDR / lumSDR;
     return clamp(linearP3 * scale, 0.0, maxDisplay);
 }
@@ -281,45 +280,50 @@ fragment float4 videoFragmentShader(
 ) {
     constexpr sampler linearSampler(coord::normalized, address::clamp_to_edge, filter::linear);
 
-    float3 linearP3;
+    float2 videoUV = (in.screenUV - 0.5) / max(uniforms.videoScale, float2(1e-5)) + 0.5;
+    bool insideVideo = (videoUV.x >= 0.0 && videoUV.x <= 1.0 && videoUV.y >= 0.0 && videoUV.y <= 1.0);
 
-    if (uniforms.planeMode == 2) {
-        float4 bgra = sampleFiltered(tex0, linearSampler, in.texCoord, uniforms.scalingMode);
-        float3 linearRGB = sdrEOTFToLinear(bgra.rgb);
-        linearP3 = convertGamutToDisplayP3(linearRGB, uniforms.isWideGamutBT2020);
-    } else {
-        float3 yuv;
-        if (uniforms.planeMode == 0) {
-            float y = sampleFiltered(tex0, linearSampler, in.texCoord, uniforms.scalingMode).r * uniforms.bitScale;
-            float2 uv = tex1.sample(linearSampler, in.texCoord).rg * uniforms.bitScale;
-            yuv = float3(y, uv.x, uv.y);
+    float3 linearP3 = float3(0.0);
+
+    if (insideVideo) {
+        if (uniforms.planeMode == 2) {
+            float4 bgra = sampleFiltered(tex0, linearSampler, videoUV, uniforms.scalingMode);
+            float3 linearRGB = sdrEOTFToLinear(bgra.rgb);
+            linearP3 = convertGamutToDisplayP3(linearRGB, uniforms.isWideGamutBT2020);
         } else {
-            float y = sampleFiltered(tex0, linearSampler, in.texCoord, uniforms.scalingMode).r * uniforms.bitScale;
-            float u = tex1.sample(linearSampler, in.texCoord).r * uniforms.bitScale;
-            float v = tex2.sample(linearSampler, in.texCoord).r * uniforms.bitScale;
-            yuv = float3(y, u, v);
-        }
+            float3 yuv;
+            if (uniforms.planeMode == 0) {
+                float y = sampleFiltered(tex0, linearSampler, videoUV, uniforms.scalingMode).r * uniforms.bitScale;
+                float2 uv = tex1.sample(linearSampler, videoUV).rg * uniforms.bitScale;
+                yuv = float3(y, uv.x, uv.y);
+            } else {
+                float y = sampleFiltered(tex0, linearSampler, videoUV, uniforms.scalingMode).r * uniforms.bitScale;
+                float u = tex1.sample(linearSampler, videoUV).r * uniforms.bitScale;
+                float v = tex2.sample(linearSampler, videoUV).r * uniforms.bitScale;
+                yuv = float3(y, u, v);
+            }
 
-        float3 encodedRGB = yuvToRGB(yuv, uniforms.colorRange, uniforms.colorMatrix);
-        float3 linearRGB;
+            float3 encodedRGB = yuvToRGB(yuv, uniforms.colorRange, uniforms.colorMatrix);
+            float3 linearRGB;
 
-        if (uniforms.transfer == 1) {
-            linearRGB = pqEOTFToLinearSDRUnits(encodedRGB);
-        } else if (uniforms.transfer == 2) {
-            linearRGB = hlgEOTFToLinearSDRUnits(encodedRGB, max(1.0, uniforms.edrHeadroom));
-        } else {
-            linearRGB = sdrEOTFToLinear(encodedRGB);
-        }
+            if (uniforms.transfer == 1) {
+                linearRGB = pqEOTFToLinearSDRUnits(encodedRGB);
+            } else if (uniforms.transfer == 2) {
+                linearRGB = hlgEOTFToLinearSDRUnits(encodedRGB, max(1.0, uniforms.edrHeadroom));
+            } else {
+                linearRGB = sdrEOTFToLinear(encodedRGB);
+            }
 
-        linearP3 = convertGamutToDisplayP3(linearRGB, uniforms.isWideGamutBT2020);
+            linearP3 = convertGamutToDisplayP3(linearRGB, uniforms.isWideGamutBT2020);
 
-        if (uniforms.transfer != 0) {
-            linearP3 = toneMapBT2390(linearP3, uniforms.edrHeadroom, uniforms.masteringMaxNits);
+            if (uniforms.transfer == 1) {
+                linearP3 = toneMapBT2390(linearP3, uniforms.edrHeadroom, uniforms.masteringMaxNits);
+            }
         }
     }
 
-    if (uniforms.hasSubtitle != 0) {
-        float2 spaceUV = (uniforms.hasSubtitle == 2) ? in.texCoord : in.screenUV;
+    if (uniforms.hasSubtitle == 1 || (uniforms.hasSubtitle == 2 && insideVideo)) {
+        float2 spaceUV = (uniforms.hasSubtitle == 2) ? videoUV : in.screenUV;
         float2 subOrigin = uniforms.subtitleRect.xy;
         float2 subSize = uniforms.subtitleRect.zw;
         float2 subUV = (spaceUV - subOrigin) / max(subSize, float2(1e-5));

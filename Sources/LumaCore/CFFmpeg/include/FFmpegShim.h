@@ -99,11 +99,13 @@ int ff_resample_to_mono_s16(
 
 int ff_resample_to_interleaved_float(
     SwrContext *swr,
-    const AVFrame *frame,
+    const AVFrame *_Nullable frame,
     float *out_buf,
     int max_out_frames,
     int *out_frames
 );
+
+void ff_flush_resampler(SwrContext *swr);
 
 struct SwsContext;
 int ff_sws_scale_frame_to_bgra(
@@ -132,15 +134,24 @@ void ff_atomic_i64_init(FFAtomicInt64 *a, int64_t initial);
 int64_t ff_atomic_i64_load_acquire(const FFAtomicInt64 *a);
 void ff_atomic_i64_store_release(FFAtomicInt64 *a, int64_t val);
 
+typedef struct FFAtomicUInt64 {
+    _Atomic uint64_t value;
+} FFAtomicUInt64;
+
+void ff_atomic_u64_init(FFAtomicUInt64 *a, uint64_t initial);
+uint64_t ff_atomic_u64_load_acquire(const FFAtomicUInt64 *a);
+void ff_atomic_u64_store_release(FFAtomicUInt64 *a, uint64_t val);
+
 typedef struct FFAudioClockSnapshot {
     _Atomic uint64_t seq;
     int64_t total_frames_written;
     double end_pts_seconds;
+    uint64_t epoch;
 } FFAudioClockSnapshot;
 
 void ff_audio_clock_init(FFAudioClockSnapshot *snap);
-void ff_audio_clock_update(FFAudioClockSnapshot *snap, int64_t total_frames_written, double end_pts_seconds);
-void ff_audio_clock_read(const FFAudioClockSnapshot *snap, int64_t *out_written, double *out_end_pts);
+void ff_audio_clock_update(FFAudioClockSnapshot *snap, int64_t total_frames_written, double end_pts_seconds, uint64_t epoch);
+void ff_audio_clock_read(const FFAudioClockSnapshot *snap, int64_t *out_written, double *out_end_pts, uint64_t *_Nullable out_epoch);
 
 #ifdef __cplusplus
 }
