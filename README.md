@@ -64,7 +64,7 @@ DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer xcodebuild \
   -derivedDataPath .build/DerivedData build
 ./Scripts/bundle_standalone.sh
 ```
-The resulting `.app` bundle will be placed in `dist/Luma.app`. You can also generate verified release packages (`dist/Luma-<version>.dmg` for GitHub Releases and `dist/Luma-<version>.zip` for Homebrew Cask) with `./Scripts/package_cask.sh 1.0.7`. Standalone bundles include GPLv3-licensed FFmpeg and codec libraries (`x264`, `x265`) and convey `LICENSE` and `THIRD_PARTY_LICENSES.md` inside `Contents/Resources/`.
+The resulting `.app` bundle will be placed in `dist/Luma.app`. You can also generate verified release packages (`dist/Luma-<version>.dmg` for GitHub Releases and `dist/Luma-<version>.zip` for Homebrew Cask) with `./Scripts/package_cask.sh 1.0.0`. Standalone bundles include GPLv3-licensed FFmpeg and codec libraries (`x264`, `x265`) and convey `LICENSE` and `THIRD_PARTY_LICENSES.md` inside `Contents/Resources/`.
 
 ## Usage
 - Launch **Luma** from the Applications folder or via the command line:

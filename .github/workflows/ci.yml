@@ -39,13 +39,20 @@ jobs:
 
       - name: Build Debug targets for testing
         run: |
-          xcodebuild \
+          set -o pipefail
+          mkdir -p .build
+          if ! xcodebuild \
             -project Luma.xcodeproj \
             -scheme Luma \
             -configuration Debug \
             -destination "platform=macOS" \
             -derivedDataPath .build/DerivedData \
-            build-for-testing
+            build-for-testing 2>&1 | tee .build/ci_build.log; then
+            grep -E "(error:|fatal error:)" .build/ci_build.log | head -n 20 | while IFS= read -r line; do
+              echo "::error::${line}"
+            done
+            exit 1
+          fi
 
       - name: Run hardware-independent LumaCore unit tests
         run: |

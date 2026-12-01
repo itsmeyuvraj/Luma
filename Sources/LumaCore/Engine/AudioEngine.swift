@@ -335,15 +335,22 @@ public final class AudioEngine: @unchecked Sendable {
         return preferredOutputDeviceID ?? Self.systemDefaultOutputDeviceID()
     }
 
+    private func withOutputAUAudioUnitOnControlQueue(_ body: (AUAudioUnit) -> Void) {
+        dispatchPrecondition(condition: .onQueue(controlQueue))
+#if compiler(>=6.4)
+        if #available(macOS 27.0, *) {
+            engine.outputNode.withAUAudioUnit(body)
+            return
+        }
+#endif
+        body(engine.outputNode.auAudioUnit)
+    }
+
     private func currentBoundOutputDeviceIDOnControlQueue() -> AudioDeviceID {
         dispatchPrecondition(condition: .onQueue(controlQueue))
         var boundID: AudioDeviceID = 0
-        if #available(macOS 27.0, *) {
-            engine.outputNode.withAUAudioUnit { au in
-                boundID = au.deviceID
-            }
-        } else {
-            boundID = engine.outputNode.auAudioUnit.deviceID
+        withOutputAUAudioUnitOnControlQueue { au in
+            boundID = au.deviceID
         }
         return boundID
     }
@@ -355,18 +362,9 @@ public final class AudioEngine: @unchecked Sendable {
             return false
         }
         var didBind = false
-        if #available(macOS 27.0, *) {
-            engine.outputNode.withAUAudioUnit { au in
-                do {
-                    try au.setDeviceID(targetID)
-                    didBind = true
-                } catch {
-                    didBind = false
-                }
-            }
-        } else {
+        withOutputAUAudioUnitOnControlQueue { au in
             do {
-                try engine.outputNode.auAudioUnit.setDeviceID(targetID)
+                try au.setDeviceID(targetID)
                 didBind = true
             } catch {
                 didBind = false
