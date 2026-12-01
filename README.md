@@ -36,7 +36,7 @@ brew uninstall --cask luma
 ```
 
 ### Pre‑built Release
-If you built the bundle locally in `dist/`:
+Download the latest **`Luma-<version>.dmg`** from the [GitHub Releases](https://github.com/itsmeyuvraj/Luma/releases) page (built via GitHub Actions on each release tag) and drag **Luma.app** into `/Applications`, or if built locally in `dist/`:
 ```bash
 open dist/Luma.app
 ```

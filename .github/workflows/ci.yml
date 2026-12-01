@@ -1,0 +1,74 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - alpha
+      - main
+  pull_request:
+    branches:
+      - alpha
+      - main
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-and-verify:
+    name: Build, Test & Verify Bundle (macOS arm64)
+    runs-on: macos-26
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Inspect runner toolchain
+        run: |
+          sw_vers
+          uname -m
+          xcode-select -p
+          xcodebuild -version
+          xcrun --show-sdk-version
+
+      - name: Install build dependencies (xcodegen & ffmpeg)
+        run: brew install xcodegen ffmpeg
+
+      - name: Generate Xcode project
+        run: xcodegen generate --spec project.yml
+
+      - name: Build Debug targets for testing
+        run: |
+          xcodebuild \
+            -project Luma.xcodeproj \
+            -scheme Luma \
+            -configuration Debug \
+            -destination "platform=macOS" \
+            -derivedDataPath .build/DerivedData \
+            build-for-testing
+
+      - name: Run hardware-independent LumaCore unit tests
+        run: |
+          xcodebuild \
+            -project Luma.xcodeproj \
+            -scheme Luma \
+            -configuration Debug \
+            -destination "platform=macOS" \
+            -derivedDataPath .build/DerivedData \
+            test-without-building \
+            -only-testing:LumaCoreTests/LumaCoreTests/testAudioRingBufferWraparoundAndDeinterleave \
+            -only-testing:LumaCoreTests/LumaCoreTests/testAudioRingBufferConcurrentStress \
+            -only-testing:LumaCoreTests/LumaCoreTests/testSyncClockBehavior \
+            -only-testing:LumaCoreTests/LumaCoreTests/testSubtitleParserAndRasterizer \
+            -only-testing:LumaCoreTests/LumaCoreTests/testPlaybackHistoryStoreAndAutoResume \
+            -only-testing:LumaCoreTests/LumaCoreTests/testPlaylistManagerFolderDiscoveryAndNavigation \
+            -only-testing:LumaCoreTests/LumaCoreTests/testAspectRatioScaleCalculationsAndHistoryPersistence \
+            -only-testing:LumaCoreTests/LumaCoreTests/testVolumeCurveAndPersistence \
+            -only-testing:LumaCoreTests/LumaCoreTests/testAudioRingBufferEpochFlushClockAndSilence \
+            -only-testing:LumaCoreTests/LumaCoreTests/testMediaMetadataDisplayName \
+            -only-testing:LumaCoreTests/LumaStressTests/testSPSCAudioRingBufferAndClockTorture
+
+      - name: Build & audit standalone DMG + ZIP packages
+        run: |
+          VERSION="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' Sources/LumaApp/Info.plist)"
+          ./Scripts/package_cask.sh "${VERSION}-ci.${{ github.run_number }}"

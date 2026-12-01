@@ -4,17 +4,12 @@
 - **Default development branch:** Always commit and push ongoing changes to **`alpha`** (`git push origin alpha`) until the user explicitly instructs otherwise.
 - Never commit or push day-to-day changes directly to `main`.
 
-## Tag & Release Workflow
-When the user asks to push a new release tag (for example `v1.0.8`):
-1. Ensure all intended changes are committed on `alpha`, tests pass (`DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer xcodebuild test -project Luma.xcodeproj -scheme Luma -destination "platform=macOS"`), and `Info.plist` (`CFBundleShortVersionString` / `CFBundleVersion`) matches the release version.
-2. Merge `alpha` into `main` (`git checkout main && git merge alpha`).
-3. Package and verify both standalone distribution artifacts:
-   ```zsh
-   ./Scripts/package_cask.sh <VERSION>
-   ```
-   This produces and verifies:
-   - `dist/Luma-<VERSION>.dmg` (compressed disk image for the GitHub Release page)
-   - `dist/Luma-<VERSION>.zip` (archive for Homebrew Cask `itsmeyuvraj/homebrew-tap`)
-4. Tag `v<VERSION>` on `main` and push `main` plus the `v<VERSION>` tag to `origin`.
-5. Create the GitHub Release for `v<VERSION>` and upload **`dist/Luma-<VERSION>.dmg`** (and optionally `dist/Luma-<VERSION>.zip`) in the Releases section.
-6. Update `itsmeyuvraj/homebrew-tap` (`Casks/luma.rb` + `Luma-<VERSION>.zip`) if shipping via Homebrew, then switch back to `alpha` and keep `alpha` synced with `main` (`git checkout alpha && git merge main && git push origin alpha`).
+## Tag & Release Workflow (GitHub Actions)
+Releases are automated by `.github/workflows/release.yml` (triggered on pushing a `v*.*.*` tag or manual `workflow_dispatch`):
+1. Before cutting a release, ensure all intended changes are committed on `alpha`, tests pass (`DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer xcodebuild test -project Luma.xcodeproj -scheme Luma -destination "platform=macOS"`), and `Sources/LumaApp/Info.plist` (`CFBundleShortVersionString` / `CFBundleVersion`) matches the release version.
+2. Push `alpha` and push the `v<VERSION>` tag (`git push origin alpha && git tag v<VERSION> && git push origin v<VERSION>`), or run `.github/workflows/release.yml` via `workflow_dispatch`.
+3. GitHub Actions automatically:
+   - Merges `alpha` into `main` and pushes `main` (plus syncs `alpha` if fast-forwardable).
+   - Installs `xcodegen` + `ffmpeg`, builds Release `Luma.app`, runs `./Scripts/package_cask.sh <VERSION>` to produce and verify `dist/Luma-<VERSION>.dmg` and `dist/Luma-<VERSION>.zip` + `SHA-256` checksums.
+   - Creates or updates the GitHub Release for `v<VERSION>` with **`Luma-<VERSION>.dmg`**, **`Luma-<VERSION>.zip`**, and **`Luma-<VERSION>-checksums.txt`** attached.
+4. Keep local working branch on `alpha` (`git checkout alpha && git pull --ff-only origin alpha`), and update `itsmeyuvraj/homebrew-tap` (`Casks/luma.rb` + downloaded/built `Luma-<VERSION>.zip` + SHA-256) if distributing the release via Homebrew.

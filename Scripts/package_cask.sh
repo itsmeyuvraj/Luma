@@ -26,8 +26,15 @@ mkdir -p "$STAGE_DIR" "$TMP_VERIFY" "$DMG_STAGE" "$DMG_MOUNT" "$DIST_DIR"
 echo "Generating Xcode project..."
 xcodegen generate --spec "$ROOT_DIR/project.yml"
 
+if [[ -z "${DEVELOPER_DIR:-}" ]]; then
+  ACTIVE_DEV_DIR="$(xcode-select -p 2>/dev/null || true)"
+  if [[ -z "$ACTIVE_DEV_DIR" || "$ACTIVE_DEV_DIR" == "/Library/Developer/CommandLineTools" ]]; then
+    export DEVELOPER_DIR="/Applications/Xcode.app/Contents/Developer"
+  fi
+fi
+
 echo "Building Release Luma.app (version $VERSION)..."
-DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer xcodebuild \
+xcodebuild \
   -project "$ROOT_DIR/Luma.xcodeproj" \
   -scheme Luma \
   -configuration Release \

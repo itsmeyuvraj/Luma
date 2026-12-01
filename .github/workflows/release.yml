@@ -1,0 +1,166 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v[0-9]*.[0-9]*.[0-9]*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Release version without leading v (e.g. 1.0.8)'
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    name: Merge alpha -> main, Build DMG & Publish Release
+    runs-on: macos-26
+
+    steps:
+      - name: Checkout full repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: true
+
+      - name: Inspect runner toolchain
+        run: |
+          sw_vers
+          uname -m
+          xcode-select -p
+          xcodebuild -version
+          xcrun --show-sdk-version
+
+      - name: Resolve tag/version & merge alpha into main
+        id: release_meta
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          TRIGGER_SHA: ${{ github.sha }}
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+
+          if [[ "$EVENT_NAME" == "workflow_dispatch" ]]; then
+            VERSION="${INPUT_VERSION#v}"
+            TAG_NAME="v${VERSION}"
+          else
+            TAG_NAME="$REF_NAME"
+            VERSION="${TAG_NAME#v}"
+          fi
+
+          if [[ -z "$VERSION" ]]; then
+            echo "ERROR: Could not determine release version." >&2
+            exit 1
+          fi
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          git fetch origin --prune \
+            "+refs/heads/main:refs/remotes/origin/main" \
+            "+refs/heads/alpha:refs/remotes/origin/alpha" \
+            "+refs/tags/*:refs/tags/*"
+
+          git checkout -B main origin/main
+
+          if git show-ref --verify --quiet refs/remotes/origin/alpha; then
+            echo "Merging origin/alpha into main..."
+            git merge --no-edit origin/alpha
+          fi
+
+          if [[ "$EVENT_NAME" == "push" ]] && ! git merge-base --is-ancestor "$TRIGGER_SHA" HEAD; then
+            echo "Merging tagged commit $TRIGGER_SHA into main..."
+            git merge --no-edit "$TRIGGER_SHA"
+          fi
+
+          PLIST="Sources/LumaApp/Info.plist"
+          CURRENT_SHORT="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$PLIST")"
+          CURRENT_BUILD="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$PLIST")"
+          if [[ "$CURRENT_SHORT" != "$VERSION" ]]; then
+            echo "::notice::Syncing Info.plist version from ${CURRENT_SHORT} to ${VERSION} for release build."
+            /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString ${VERSION}" "$PLIST"
+            if [[ "$CURRENT_BUILD" =~ ^[0-9]+$ ]]; then
+              /usr/libexec/PlistBuddy -c "Set :CFBundleVersion $((CURRENT_BUILD + 1))" "$PLIST"
+            fi
+          fi
+
+          if [[ "$EVENT_NAME" == "workflow_dispatch" ]]; then
+            if ! git diff --quiet "$PLIST"; then
+              git add "$PLIST"
+              git commit -m "Release ${TAG_NAME}"
+            fi
+            git push origin main
+            if ! git ls-remote --exit-code --tags origin "refs/tags/${TAG_NAME}" >/dev/null 2>&1; then
+              git tag "$TAG_NAME" HEAD
+              git push origin "$TAG_NAME"
+            else
+              echo "::warning::Tag ${TAG_NAME} already exists remotely; leaving tag ref unchanged."
+            fi
+            # Restore clean checkout matching Info.plist update above without leaving untracked dirt.
+            git checkout -- "$PLIST" || true
+          else
+            git push origin main
+          fi
+
+          if git show-ref --verify --quiet refs/remotes/origin/alpha && git merge-base --is-ancestor origin/alpha HEAD; then
+            if [[ "$(git rev-parse HEAD)" != "$(git rev-parse refs/remotes/origin/alpha)" ]]; then
+              git push origin HEAD:refs/heads/alpha
+            fi
+          fi
+
+          {
+            echo "tag_name=${TAG_NAME}"
+            echo "version=${VERSION}"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Install build dependencies (xcodegen & ffmpeg)
+        run: brew install xcodegen ffmpeg
+
+      - name: Build Release & package DMG + ZIP
+        env:
+          VERSION: ${{ steps.release_meta.outputs.version }}
+        run: |
+          set -euo pipefail
+          ./Scripts/package_cask.sh "$VERSION"
+          (
+            cd dist
+            shasum -a 256 "Luma-${VERSION}.dmg" "Luma-${VERSION}.zip" > "Luma-${VERSION}-checksums.txt"
+          )
+          cat "dist/Luma-${VERSION}-checksums.txt"
+
+      - name: Upload workflow artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: Luma-${{ steps.release_meta.outputs.version }}
+          path: |
+            dist/Luma-${{ steps.release_meta.outputs.version }}.dmg
+            dist/Luma-${{ steps.release_meta.outputs.version }}.zip
+            dist/Luma-${{ steps.release_meta.outputs.version }}-checksums.txt
+          if-no-files-found: error
+
+      - name: Create or update GitHub Release with DMG
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG_NAME: ${{ steps.release_meta.outputs.tag_name }}
+          VERSION: ${{ steps.release_meta.outputs.version }}
+        run: |
+          set -euo pipefail
+          DMG="dist/Luma-${VERSION}.dmg"
+          ZIP="dist/Luma-${VERSION}.zip"
+          SUMS="dist/Luma-${VERSION}-checksums.txt"
+
+          if gh release view "$TAG_NAME" >/dev/null 2>&1; then
+            gh release upload "$TAG_NAME" "$DMG" "$ZIP" "$SUMS" --clobber
+          else
+            gh release create "$TAG_NAME" "$DMG" "$ZIP" "$SUMS" \
+              --title "Luma ${TAG_NAME}" \
+              --generate-notes
+          fi

@@ -6,10 +6,17 @@ APP_SRC="${1:-$ROOT_DIR/.build/DerivedData/Build/Products/Release/Luma.app}"
 OUT_DIR="${2:-$ROOT_DIR/dist}"
 OUT_APP="$OUT_DIR/Luma.app"
 
+if [[ -z "${DEVELOPER_DIR:-}" ]]; then
+  ACTIVE_DEV_DIR="$(xcode-select -p 2>/dev/null || true)"
+  if [[ -z "$ACTIVE_DEV_DIR" || "$ACTIVE_DEV_DIR" == "/Library/Developer/CommandLineTools" ]]; then
+    export DEVELOPER_DIR="/Applications/Xcode.app/Contents/Developer"
+  fi
+fi
+
 if [[ ! -d "$APP_SRC" ]]; then
   echo "Building Release Luma.app..."
   xcodegen generate --spec "$ROOT_DIR/project.yml"
-  DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer xcodebuild \
+  xcodebuild \
     -project "$ROOT_DIR/Luma.xcodeproj" \
     -scheme Luma \
     -configuration Release \
