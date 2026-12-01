@@ -1535,4 +1535,39 @@ final class LumaCoreTests: XCTestCase {
         }
         XCTAssertGreaterThanOrEqual(receivedMatchingVideoPackets, 25)
     }
+
+    func testMediaMetadataDisplayName() {
+        let localMeta = MediaMetadata(
+            url: URL(fileURLWithPath: "/tmp/Big Buck Bunny.mkv"),
+            title: "Encoded By Lavf",
+            duration: 60,
+            videoTracks: [],
+            audioTracks: [],
+            subtitleTracks: [],
+            chapters: []
+        )
+        XCTAssertEqual(localMeta.displayName, "Big Buck Bunny.mkv")
+
+        let streamWithTitle = MediaMetadata(
+            url: URL(string: "https://example.com/live/stream.m3u8")!,
+            title: "  Live Broadcast  ",
+            duration: 0,
+            videoTracks: [],
+            audioTracks: [],
+            subtitleTracks: [],
+            chapters: []
+        )
+        XCTAssertEqual(streamWithTitle.displayName, "Live Broadcast")
+
+        let streamWithoutTitle = MediaMetadata(
+            url: URL(string: "https://example.com/media/clip.mp4")!,
+            title: "   ",
+            duration: 10,
+            videoTracks: [],
+            audioTracks: [],
+            subtitleTracks: [],
+            chapters: []
+        )
+        XCTAssertEqual(streamWithoutTitle.displayName, "clip.mp4")
+    }
 }

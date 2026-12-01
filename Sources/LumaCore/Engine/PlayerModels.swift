@@ -476,4 +476,20 @@ public struct MediaMetadata: Sendable {
     public let audioTracks: [MediaTrackInfo]
     public let subtitleTracks: [MediaTrackInfo]
     public let chapters: [ChapterInfo]
+
+    /// Preferred user-facing label: file name for local files, falling back to container title or URL.
+    public var displayName: String {
+        if url.isFileURL {
+            let fileName = url.lastPathComponent
+            if !fileName.isEmpty {
+                return fileName
+            }
+        }
+        let trimmedTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmedTitle.isEmpty {
+            return trimmedTitle
+        }
+        let fallback = url.lastPathComponent
+        return fallback.isEmpty ? url.absoluteString : fallback
+    }
 }

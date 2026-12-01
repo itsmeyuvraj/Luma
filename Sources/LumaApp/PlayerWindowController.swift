@@ -169,6 +169,8 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate {
         revealHUDTemporarily()
         openRequestCounter &+= 1
         let requestID = openRequestCounter
+        window?.title = url.isFileURL ? url.lastPathComponent : url.absoluteString
+        window?.representedURL = url.isFileURL ? url : nil
         let activeSession = session
         let expectedGeneration = activeSession.beginOpenRequest()
         lifecycleQueue.async { [weak self] in
@@ -180,12 +182,24 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate {
             )
             DispatchQueue.main.async { [weak self] in
                 guard let self, self.openRequestCounter == requestID else { return }
+                self.updateWindowTitle()
                 self.adaptWindowAspectRatioIfNeeded()
                 if restoreHistory, activeSession.currentTime > 3.0 {
                     self.showToast("Resumed at \(Self.formatShortTime(activeSession.currentTime))")
                 }
                 self.revealHUDTemporarily()
             }
+        }
+    }
+
+    private func updateWindowTitle() {
+        guard let win = window else { return }
+        if let metadata = session.metadata {
+            win.title = metadata.displayName
+            win.representedURL = metadata.url.isFileURL ? metadata.url : nil
+        } else {
+            win.title = "Luma"
+            win.representedURL = nil
         }
     }
 
@@ -803,5 +817,7 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate {
         toastWorkItem?.cancel()
         session.close()
         session.flushHistory()
+        window?.representedURL = nil
+        window?.title = "Luma"
     }
 }

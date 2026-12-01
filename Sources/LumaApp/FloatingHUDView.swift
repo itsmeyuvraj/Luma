@@ -42,6 +42,8 @@ struct FloatingHUDView: View {
                 canvasSize: canvasSize
             )
             let previewBelow = centerPoint.y < canvasSize.height * 0.38
+            let isTopTitleVisible = (session.metadata != nil && hudModel.isHUDVisible && !hudModel.isPiPActive)
+            let baseOverlayTopOffset: CGFloat = isTopTitleVisible ? 44 : 18
 
             ZStack {
                 if session.metadata == nil {
@@ -78,6 +80,31 @@ struct FloatingHUDView: View {
                         .brushedMetalSurface(.panel, cornerRadius: 16, translucent: true)
                 }
 
+                if let meta = session.metadata, hudModel.isHUDVisible, !hudModel.isPiPActive {
+                    VStack {
+                        HStack(spacing: 6) {
+                            Image(systemName: meta.videoTracks.isEmpty ? "music.note" : "film")
+                                .font(.system(size: 11, weight: .medium))
+                                .foregroundStyle(.white.opacity(0.68))
+
+                            Text(meta.displayName)
+                                .font(.system(size: 12, weight: .medium))
+                                .foregroundStyle(.white.opacity(0.92))
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                        }
+                        .padding(.horizontal, 13)
+                        .padding(.vertical, 5)
+                        .brushedMetalCapsule(.pill, translucent: true)
+                        .frame(maxWidth: 520)
+                        .padding(.horizontal, 88)
+                        .padding(.top, hudModel.isFullscreen ? 12 : 9)
+                        Spacer()
+                    }
+                    .transition(.opacity)
+                    .allowsHitTesting(false)
+                }
+
                 if hudModel.showStatsOverlay && session.metadata != nil && !hudModel.isPiPActive {
                     VStack {
                         HStack {
@@ -103,7 +130,7 @@ struct FloatingHUDView: View {
                             .padding(.horizontal, 15)
                             .padding(.vertical, 7)
                             .brushedMetalCapsule(.pill, translucent: true)
-                            .padding(.top, 18)
+                            .padding(.top, baseOverlayTopOffset)
                         Spacer()
                     }
                     .transition(.opacity.combined(with: .move(edge: .top)))
@@ -140,7 +167,7 @@ struct FloatingHUDView: View {
                         .padding(.horizontal, 15)
                         .padding(.vertical, 8)
                         .brushedMetalCapsule(.pill, translucent: true)
-                        .padding(.top, hudModel.toastMessage != nil ? 58 : 18)
+                        .padding(.top, hudModel.toastMessage != nil ? (baseOverlayTopOffset + 40) : baseOverlayTopOffset)
                         Spacer()
                     }
                     .transition(.opacity)
