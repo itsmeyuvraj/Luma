@@ -72,6 +72,11 @@ public final class MediaSession: @unchecked Sendable {
     @ObservationIgnored private var activeAudioEpoch: UInt64 = 0
     @ObservationIgnored private var hasAudioStream = false
     @ObservationIgnored private var hasVideoStream = false
+    @ObservationIgnored private var engineIsPlaying = false
+    @ObservationIgnored private var engineDuration: TimeInterval = 0
+    @ObservationIgnored private var engineAudioDelay: TimeInterval = 0
+    @ObservationIgnored private var engineLoopStart: TimeInterval?
+    @ObservationIgnored private var engineLoopEnd: TimeInterval?
     @ObservationIgnored private var lastPresentedFrame: DecodedVideoFrame?
     @ObservationIgnored private var currentVideoCodecName: String = "-"
     @ObservationIgnored private var currentAudioCodecName: String = "-"
@@ -241,6 +246,7 @@ public final class MediaSession: @unchecked Sendable {
 
             loadMatchingDirectExternalSubtitle(for: url, generation: currentOpenGen)
 
+            frameStateLock.lock()
             currentVideoCodecName = videoTrackInfo?.codecName.uppercased() ?? "-"
             currentAudioCodecName = audioTrackInfo?.codecName.uppercased() ?? "-"
             currentSourceFPS = videoTrackInfo?.fps ?? 0
@@ -248,7 +254,14 @@ public final class MediaSession: @unchecked Sendable {
             presentedFrameCounter = 0
             fpsWindowStart = CACurrentMediaTime()
             measuredRenderedFPS = 0
-            setLastPresentedFrame(nil)
+            lastAVSyncOffsetMs = 0
+            lastPresentedFrame = nil
+            engineDuration = meta.duration
+            engineAudioDelay = 0.0
+            engineLoopStart = nil
+            engineLoopEnd = nil
+            engineIsPlaying = autoPlay
+            frameStateLock.unlock()
 
             let resumePTS = restoreHistory ? (historyStore.resumePosition(for: url) ?? 0.0) : 0.0
             clock.reset(to: resumePTS, paused: !autoPlay)
@@ -354,9 +367,17 @@ public final class MediaSession: @unchecked Sendable {
         demuxer.finishClose()
         audioRingBuffer.reset(initialPTS: 0, epoch: 0)
 
-        setLastPresentedFrame(nil)
-        setStreamPresence(hasVideo: false, hasAudio: false)
-        setActiveAudioEpoch(0)
+        frameStateLock.lock()
+        engineIsPlaying = false
+        engineDuration = 0
+        engineAudioDelay = 0.0
+        engineLoopStart = nil
+        engineLoopEnd = nil
+        lastPresentedFrame = nil
+        hasVideoStream = false
+        hasAudioStream = false
+        activeAudioEpoch = 0
+        frameStateLock.unlock()
 
         guard updatePublishedState else { return }
 
@@ -412,6 +433,7 @@ public final class MediaSession: @unchecked Sendable {
         if state == .ended {
             seek(to: 0)
         }
+        setEnginePlaying(true)
         clock.setPaused(false)
         if getStreamPresence().hasAudio { audioEngine.start() }
         updateSleepAssertion(preventSleep: true)
@@ -420,6 +442,7 @@ public final class MediaSession: @unchecked Sendable {
 
     public func pause() {
         guard state == .playing else { return }
+        setEnginePlaying(false)
         clock.setPaused(true)
         audioEngine.pause()
         updateSleepAssertion(preventSleep: false)
@@ -444,6 +467,7 @@ public final class MediaSession: @unchecked Sendable {
         let maxSeekTarget = duration > 0.5 ? duration - 0.25 : duration
         let clamped = max(0, duration > 0 ? min(maxSeekTarget, seconds) : seconds)
         let isCurrentlyPaused = (state != .playing)
+        setEnginePlaying(!isCurrentlyPaused)
 
         clock.reset(to: clamped, paused: isCurrentlyPaused)
         performSeek(to: clamped, tolerance: 0.04)
@@ -482,9 +506,12 @@ public final class MediaSession: @unchecked Sendable {
         if state == .playing {
             pause()
         }
-        let currentFrame = getLastPresentedFrame()
+        frameStateLock.lock()
+        let currentFrame = lastPresentedFrame
+        let sourceFPS = currentSourceFPS
+        frameStateLock.unlock()
         let curPTS = currentFrame?.pts ?? clock.currentMediaTime()
-        let frameDur = currentFrame?.duration ?? (currentSourceFPS > 0 ? 1.0 / currentSourceFPS : (1.0 / 30.0))
+        let frameDur = currentFrame?.duration ?? (sourceFPS > 0 ? 1.0 / sourceFPS : (1.0 / 30.0))
         let targetPTS = max(0.0, curPTS - frameDur * 0.55)
         clock.reset(to: max(0.0, curPTS - frameDur), paused: true)
         performSeek(to: targetPTS, tolerance: 0.002)
@@ -494,20 +521,39 @@ public final class MediaSession: @unchecked Sendable {
     }
 
     public func adjustAudioDelay(_ deltaSeconds: TimeInterval) {
-        updateUI { self.audioDelay += deltaSeconds }
+        frameStateLock.lock()
+        engineAudioDelay += deltaSeconds
+        let newDelay = engineAudioDelay
+        frameStateLock.unlock()
+        updateUI { self.audioDelay = newDelay }
     }
 
     public func resetAudioDelay() {
+        frameStateLock.lock()
+        engineAudioDelay = 0.0
+        frameStateLock.unlock()
         updateUI { self.audioDelay = 0.0 }
     }
 
     public func toggleABLoop() {
         let now = clock.currentMediaTime()
-        if loopStart == nil {
+        frameStateLock.lock()
+        let curStart = engineLoopStart
+        let curEnd = engineLoopEnd
+        frameStateLock.unlock()
+
+        if curStart == nil {
+            frameStateLock.lock()
+            engineLoopStart = now
+            frameStateLock.unlock()
             updateUI { self.loopStart = now }
-        } else if loopEnd == nil {
-            let start = loopStart ?? 0
+        } else if curEnd == nil {
+            let start = curStart ?? 0
             let (a, b) = now >= start ? (start, max(start + 0.25, now)) : (now, max(now + 0.25, start))
+            frameStateLock.lock()
+            engineLoopStart = a
+            engineLoopEnd = b
+            frameStateLock.unlock()
             updateUI {
                 self.loopStart = a
                 self.loopEnd = b
@@ -519,6 +565,10 @@ public final class MediaSession: @unchecked Sendable {
     }
 
     public func clearABLoop() {
+        frameStateLock.lock()
+        engineLoopStart = nil
+        engineLoopEnd = nil
+        frameStateLock.unlock()
         updateUI {
             self.loopStart = nil
             self.loopEnd = nil
@@ -598,7 +648,9 @@ public final class MediaSession: @unchecked Sendable {
             if wasPlaying {
                 audioEngine.start()
             }
+            frameStateLock.lock()
             currentAudioCodecName = track.codecName.uppercased()
+            frameStateLock.unlock()
             updateUI { self.selectedAudioTrackID = streamID }
         } else if wasPlaying {
             audioEngine.start()
@@ -1308,13 +1360,24 @@ public final class MediaSession: @unchecked Sendable {
 
     public func updateDisplayEDRHeadroom(_ headroom: Float) {
         let clamped = max(1.0, headroom)
-        guard abs(currentEDRHeadroom - clamped) > 0.01 else { return }
-        currentEDRHeadroom = clamped
+        frameStateLock.lock()
+        if abs(currentEDRHeadroom - clamped) > 0.01 {
+            currentEDRHeadroom = clamped
+        }
+        frameStateLock.unlock()
     }
 
     /// Called on every display link tick by MetalVideoView to pick the exact frame to present.
     public func frameForPresentation(atHostTime hostTime: CFTimeInterval) -> DecodedVideoFrame? {
-        let (hasVideo, hasAudio) = getStreamPresence()
+        frameStateLock.lock()
+        let hasVideo = hasVideoStream
+        let hasAudio = hasAudioStream
+        let audioEpoch = activeAudioEpoch
+        let delay = engineAudioDelay
+        let mediaDuration = engineDuration
+        let isPlaying = engineIsPlaying
+        frameStateLock.unlock()
+
         guard hasVideo else { return nil }
 
         if clock.isPaused {
@@ -1324,9 +1387,8 @@ public final class MediaSession: @unchecked Sendable {
             return getLastPresentedFrame()
         }
 
-        let audioEpoch = getActiveAudioEpoch()
         if hasAudio, let audioPTS = audioEngine.currentAudioClockPTS(expectedEpoch: audioEpoch) {
-            clock.syncToAudioClock(audioPTS: audioPTS + audioDelay, hostTime: CACurrentMediaTime())
+            clock.syncToAudioClock(audioPTS: audioPTS + delay, hostTime: CACurrentMediaTime())
         }
 
         let targetPTS = clock.currentMediaTime(atHostTime: hostTime)
@@ -1334,7 +1396,9 @@ public final class MediaSession: @unchecked Sendable {
         _ = evaluateABLoop(targetPTS: targetPTS, hostTime: hostTime)
 
         var frameToShow = getLastPresentedFrame()
-        var presentedNewFrame = false
+        var newestPresentedFrame: DecodedVideoFrame?
+        var newlyDroppedFrames: UInt64 = 0
+        var latestSyncOffsetMs: Double?
 
         while let candidate = videoDecoder.frameQueue.peek() {
             let delta = candidate.pts - targetPTS
@@ -1347,40 +1411,58 @@ public final class MediaSession: @unchecked Sendable {
 
             // Drop overdue frame if another frame is already queued and closer/current.
             if delta < -0.045, let nextAfter = videoDecoder.frameQueue.peek(), nextAfter.pts <= targetPTS + 0.012 {
-                droppedFrameCount += 1
+                newlyDroppedFrames &+= 1
                 continue
             }
 
             frameToShow = popped
-            setLastPresentedFrame(popped)
-            lastAVSyncOffsetMs = (popped.pts - targetPTS) * 1000.0
-            presentedNewFrame = true
+            newestPresentedFrame = popped
+            latestSyncOffsetMs = (popped.pts - targetPTS) * 1000.0
         }
 
-        if presentedNewFrame {
-            presentedFrameCounter += 1
-            let elapsed = hostTime - fpsWindowStart
-            if elapsed >= 0.5 {
-                measuredRenderedFPS = Double(presentedFrameCounter) / elapsed
-                presentedFrameCounter = 0
-                fpsWindowStart = hostTime
+        if newlyDroppedFrames > 0 || newestPresentedFrame != nil || latestSyncOffsetMs != nil {
+            frameStateLock.lock()
+            droppedFrameCount &+= newlyDroppedFrames
+            if let newestPresentedFrame {
+                lastPresentedFrame = newestPresentedFrame
+                presentedFrameCounter += 1
+                let elapsed = hostTime - fpsWindowStart
+                if elapsed >= 0.5 {
+                    measuredRenderedFPS = Double(presentedFrameCounter) / elapsed
+                    presentedFrameCounter = 0
+                    fpsWindowStart = hostTime
+                }
             }
+            if let latestSyncOffsetMs {
+                lastAVSyncOffsetMs = latestSyncOffsetMs
+            }
+            frameStateLock.unlock()
         }
 
-        if videoDecoder.frameQueue.reachedEOF && state == .playing {
+        if isPlaying && videoDecoder.frameQueue.reachedEOF {
             let audioDrained = !hasAudio ||
                 (demuxer.audioPacketQueue.reachedEOF &&
                  audioDecoder.reachedEOF &&
                  audioRingBuffer.availableToReadFrames == 0)
-            if audioDrained && (duration <= 0 || targetPTS >= duration - 0.15) {
-                clock.setPaused(true, hostTime: hostTime)
-                audioEngine.pause()
-                updateSleepAssertion(preventSleep: false)
-                let endedCallback = onPlaybackEnded
-                updateUI {
-                    self.state = .ended
-                    if self.duration > 0 { self.currentTime = self.duration }
-                    endedCallback?()
+            if audioDrained && (mediaDuration <= 0 || targetPTS >= mediaDuration - 0.15) {
+                var shouldFinalize = false
+                frameStateLock.lock()
+                if engineIsPlaying {
+                    engineIsPlaying = false
+                    shouldFinalize = true
+                }
+                frameStateLock.unlock()
+
+                if shouldFinalize {
+                    clock.setPaused(true, hostTime: hostTime)
+                    audioEngine.pause()
+                    updateSleepAssertion(preventSleep: false)
+                    let endedCallback = onPlaybackEnded
+                    updateUI {
+                        self.state = .ended
+                        if self.duration > 0 { self.currentTime = self.duration }
+                        endedCallback?()
+                    }
                 }
             }
         }
@@ -1438,8 +1520,11 @@ public final class MediaSession: @unchecked Sendable {
     }
 
     private func evaluateABLoop(targetPTS: TimeInterval, hostTime: CFTimeInterval) -> Bool {
-        guard let a = loopStart, let b = loopEnd, targetPTS >= b else { return false }
         frameStateLock.lock()
+        guard let a = engineLoopStart, let b = engineLoopEnd, targetPTS >= b else {
+            frameStateLock.unlock()
+            return false
+        }
         let shouldSeek = (hostTime - lastLoopSeekHostTime) > 0.35
         if shouldSeek {
             lastLoopSeekHostTime = hostTime
@@ -1459,9 +1544,12 @@ public final class MediaSession: @unchecked Sendable {
 
     private func tickAudioOnlyPlayback() {
         let hostTime = CACurrentMediaTime()
-        let epoch = getActiveAudioEpoch()
+        frameStateLock.lock()
+        let epoch = activeAudioEpoch
+        let delay = engineAudioDelay
+        frameStateLock.unlock()
         if let audioPTS = audioEngine.currentAudioClockPTS(expectedEpoch: epoch) {
-            clock.syncToAudioClock(audioPTS: audioPTS + audioDelay, hostTime: hostTime)
+            clock.syncToAudioClock(audioPTS: audioPTS + delay, hostTime: hostTime)
         }
 
         let targetPTS = clock.currentMediaTime(atHostTime: hostTime)
@@ -1472,6 +1560,7 @@ public final class MediaSession: @unchecked Sendable {
         if demuxer.audioPacketQueue.reachedEOF &&
            audioDecoder.reachedEOF &&
            audioRingBuffer.availableToReadFrames == 0 {
+            setEnginePlaying(false)
             clock.setPaused(true, hostTime: hostTime)
             audioEngine.pause()
             updateSleepAssertion(preventSleep: false)
@@ -1495,22 +1584,32 @@ public final class MediaSession: @unchecked Sendable {
 
         let nowPTS = clock.currentMediaTime()
         let cue = subtitleEngine.activeCue(at: nowPTS, delay: subtitleDelay)
-        let frame = getLastPresentedFrame()
+        frameStateLock.lock()
+        let frame = lastPresentedFrame
+        let videoCodec = currentVideoCodecName
+        let audioCodec = currentAudioCodecName
+        let sourceFPS = currentSourceFPS
+        let renderedFPS = measuredRenderedFPS
+        let droppedFrames = droppedFrameCount
+        let edrHeadroom = currentEDRHeadroom
+        let syncOffsetMs = lastAVSyncOffsetMs
+        frameStateLock.unlock()
+
         let chapterNow = metadata.flatMap { chapter(at: nowPTS, in: $0.chapters) }
         let newStats = PlaybackStats(
-            videoCodec: currentVideoCodecName,
-            audioCodec: currentAudioCodecName,
+            videoCodec: videoCodec,
+            audioCodec: audioCodec,
             isHardwareDecode: frame?.isHardware ?? videoDecoder.usingHardwareDecode,
             width: frame?.width ?? metadata?.videoTracks.first?.width ?? 0,
             height: frame?.height ?? metadata?.videoTracks.first?.height ?? 0,
-            sourceFPS: currentSourceFPS,
-            renderedFPS: measuredRenderedFPS,
-            droppedFrames: droppedFrameCount,
+            sourceFPS: sourceFPS,
+            renderedFPS: renderedFPS,
+            droppedFrames: droppedFrames,
             bitDepth: frame?.bitDepth ?? 8,
             colorDescription: frame?.colorInfo.summaryLabel ?? "BT.709 / SDR",
             isHDR: frame?.colorInfo.isHDR ?? false,
-            edrHeadroom: currentEDRHeadroom,
-            avSyncOffsetMs: lastAVSyncOffsetMs
+            edrHeadroom: edrHeadroom,
+            avSyncOffsetMs: syncOffsetMs
         )
 
         let clampedTime = duration > 0 ? min(duration, nowPTS) : nowPTS
@@ -1693,6 +1792,12 @@ public final class MediaSession: @unchecked Sendable {
         }
 
         return options.sorted { $0.displayName.localizedCaseInsensitiveCompare($1.displayName) == .orderedAscending }
+    }
+
+    private func setEnginePlaying(_ playing: Bool) {
+        frameStateLock.lock()
+        engineIsPlaying = playing
+        frameStateLock.unlock()
     }
 
     private func getLastPresentedFrame() -> DecodedVideoFrame? {

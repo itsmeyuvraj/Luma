@@ -58,6 +58,10 @@ public final class Demuxer: @unchecked Sendable {
     public func open(url: URL) throws -> MediaMetadata {
         close()
 
+        if url.isFileURL {
+            try Self.validateLocalContainerBounds(at: url)
+        }
+
         var fmtCtx: UnsafeMutablePointer<AVFormatContext>?
         var options: OpaquePointer?
         if !url.isFileURL {
@@ -87,6 +91,11 @@ public final class Demuxer: @unchecked Sendable {
         guard infoRet >= 0 else {
             avformat_close_input(&fmtCtx)
             throw DemuxerError.streamInfoFailed(ffmpegErrorString(infoRet))
+        }
+
+        guard Self.hasUsableStreamParameters(in: openedCtx) else {
+            avformat_close_input(&fmtCtx)
+            throw DemuxerError.streamInfoFailed("No decodable stream parameters found.")
         }
 
         let metadata = extractMetadata(from: openedCtx, url: url)
@@ -498,6 +507,95 @@ public final class Demuxer: @unchecked Sendable {
             subtitleTracks: subtitleTracks,
             chapters: chapters
         )
+    }
+
+    /// Rejects truncated local Matroska/WebM files whose declared finite Segment payload exceeds actual file length.
+    private static func validateLocalContainerBounds(at url: URL) throws {
+        guard let attrs = try? FileManager.default.attributesOfItem(atPath: url.path),
+              let fileSize = (attrs[.size] as? NSNumber)?.uint64Value,
+              fileSize >= 16,
+              let handle = try? FileHandle(forReadingFrom: url) else {
+            return
+        }
+        defer { try? handle.close() }
+
+        let header = (try? handle.read(upToCount: 256)) ?? Data()
+        let bytes = [UInt8](header)
+        guard bytes.count >= 16,
+              bytes[0] == 0x1A, bytes[1] == 0x45, bytes[2] == 0xDF, bytes[3] == 0xA3 else {
+            return
+        }
+
+        func readVINT(at pos: Int, keepMarker: Bool) -> (value: UInt64, next: Int, width: Int)? {
+            guard pos < bytes.count, bytes[pos] != 0 else { return nil }
+            let first = bytes[pos]
+            var width = 1
+            var mask: UInt8 = 0x80
+            while width <= 8 && (first & mask) == 0 {
+                mask >>= 1
+                width += 1
+            }
+            guard width <= 8, pos + width <= bytes.count else { return nil }
+            var value: UInt64 = 0
+            for i in 0..<width {
+                value = (value << 8) | UInt64(bytes[pos + i])
+            }
+            if !keepMarker {
+                let dataBits = 7 * width
+                let valueMask = dataBits == 64 ? UInt64.max : ((UInt64(1) << dataBits) - 1)
+                value &= valueMask
+            }
+            return (value, pos + width, width)
+        }
+
+        // Skip EBML header element (0x1A45DFA3) and inspect Segment (0x18538067).
+        guard let ebmlID = readVINT(at: 0, keepMarker: true), ebmlID.value == 0x1A45DFA3,
+              let ebmlSize = readVINT(at: ebmlID.next, keepMarker: false) else {
+            return
+        }
+        let ebmlUnknown = (UInt64(1) << (7 * ebmlSize.width)) - 1
+        guard ebmlSize.value != ebmlUnknown else { return }
+        let (segmentOffsetU64, ebmlOverflow) = UInt64(ebmlSize.next).addingReportingOverflow(ebmlSize.value)
+        if ebmlOverflow || segmentOffsetU64 > fileSize {
+            throw DemuxerError.openFailed("Matroska header extends beyond end of file.")
+        }
+        let segOffset = Int(segmentOffsetU64)
+        guard segOffset + 4 <= bytes.count,
+              let segID = readVINT(at: segOffset, keepMarker: true), segID.value == 0x18538067,
+              let segSize = readVINT(at: segID.next, keepMarker: false) else {
+            return
+        }
+        let segUnknown = (UInt64(1) << (7 * segSize.width)) - 1
+        if segSize.value != segUnknown {
+            let (declaredEnd, segOverflow) = UInt64(segSize.next).addingReportingOverflow(segSize.value)
+            if !segOverflow && declaredEnd > fileSize {
+                throw DemuxerError.openFailed(
+                    "Matroska segment truncated (\(fileSize) of \(declaredEnd) bytes present)."
+                )
+            }
+        }
+    }
+
+    private static func hasUsableStreamParameters(in ctx: UnsafeMutablePointer<AVFormatContext>) -> Bool {
+        let count = Int(ctx.pointee.nb_streams)
+        for i in 0..<count {
+            guard let stream = ctx.pointee.streams[i],
+                  let par = stream.pointee.codecpar else { continue }
+            if ff_stream_is_attached_pic(stream) != 0 { continue }
+            switch par.pointee.codec_type {
+            case AVMEDIA_TYPE_VIDEO:
+                if par.pointee.width > 0 && par.pointee.height > 0 && par.pointee.format != AV_PIX_FMT_NONE.rawValue {
+                    return true
+                }
+            case AVMEDIA_TYPE_AUDIO:
+                if par.pointee.sample_rate > 0 && par.pointee.ch_layout.nb_channels > 0 {
+                    return true
+                }
+            default:
+                break
+            }
+        }
+        return false
     }
 }
 

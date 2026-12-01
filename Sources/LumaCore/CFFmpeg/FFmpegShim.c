@@ -254,9 +254,9 @@ static int create_resampler_common(
         return AVERROR(EINVAL);
     }
 
-    AVChannelLayout out_layout;
+    AVChannelLayout out_layout = {0};
     av_channel_layout_default(&out_layout, out_channels);
-    AVChannelLayout in_layout;
+    AVChannelLayout in_layout = {0};
     if (dec_ctx->ch_layout.nb_channels > 0) {
         av_channel_layout_copy(&in_layout, &dec_ctx->ch_layout);
     } else {
@@ -492,18 +492,20 @@ void ff_atomic_u64_store_release(FFAtomicUInt64 *a, uint64_t val) {
 
 void ff_audio_clock_init(FFAudioClockSnapshot *snap) {
     atomic_init(&snap->seq, 0);
-    snap->total_frames_written = 0;
-    snap->end_pts_seconds = 0.0;
-    snap->epoch = 0;
+    atomic_init(&snap->total_frames_written, 0);
+    atomic_init(&snap->end_pts_bits, 0);
+    atomic_init(&snap->epoch, 0);
 }
 
 void ff_audio_clock_update(FFAudioClockSnapshot *snap, int64_t total_frames_written, double end_pts_seconds, uint64_t epoch) {
+    uint64_t pts_bits = 0;
+    memcpy(&pts_bits, &end_pts_seconds, sizeof(pts_bits));
     uint64_t seq = atomic_load_explicit(&snap->seq, memory_order_relaxed);
-    atomic_store_explicit(&snap->seq, seq + 1, memory_order_relaxed);
+    atomic_store_explicit(&snap->seq, seq + 1, memory_order_release);
     atomic_thread_fence(memory_order_seq_cst);
-    snap->total_frames_written = total_frames_written;
-    snap->end_pts_seconds = end_pts_seconds;
-    snap->epoch = epoch;
+    atomic_store_explicit(&snap->total_frames_written, total_frames_written, memory_order_relaxed);
+    atomic_store_explicit(&snap->end_pts_bits, pts_bits, memory_order_relaxed);
+    atomic_store_explicit(&snap->epoch, epoch, memory_order_relaxed);
     atomic_store_explicit(&snap->seq, seq + 2, memory_order_release);
 }
 
@@ -513,12 +515,14 @@ void ff_audio_clock_read(const FFAudioClockSnapshot *snap, int64_t *out_written,
         if (seq1 & 1ULL) {
             continue;
         }
-        int64_t written = snap->total_frames_written;
-        double pts = snap->end_pts_seconds;
-        uint64_t epoch = snap->epoch;
+        int64_t written = atomic_load_explicit((_Atomic int64_t *)&snap->total_frames_written, memory_order_relaxed);
+        uint64_t pts_bits = atomic_load_explicit((_Atomic uint64_t *)&snap->end_pts_bits, memory_order_relaxed);
+        uint64_t epoch = atomic_load_explicit((_Atomic uint64_t *)&snap->epoch, memory_order_relaxed);
         atomic_thread_fence(memory_order_acquire);
         uint64_t seq2 = atomic_load_explicit((_Atomic uint64_t *)&snap->seq, memory_order_acquire);
         if (seq1 == seq2) {
+            double pts = 0.0;
+            memcpy(&pts, &pts_bits, sizeof(pts));
             *out_written = written;
             *out_end_pts = pts;
             if (out_epoch) {

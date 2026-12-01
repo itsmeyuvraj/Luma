@@ -17,8 +17,13 @@ public final class SubtitleEngine: @unchecked Sendable {
     private var streamTimeBase: Double = 1.0 / 1000.0
     private var activeEpoch: UInt64 = 0
     private var flushedCodecEpoch: UInt64 = 0
+    private final class LoopExitState: @unchecked Sendable {
+        let condition = NSCondition()
+        var finished = false
+    }
+
     private var decodeThread: Thread?
-    private var loopFinishedSemaphore: DispatchSemaphore?
+    private var loopExitState: LoopExitState?
     private var shouldStop = false
 
     private let packetQueue: PacketQueue
@@ -163,14 +168,19 @@ public final class SubtitleEngine: @unchecked Sendable {
         defer { lock.unlock() }
         guard codecContext != nil, decodeThread == nil else { return }
         shouldStop = false
-        let sem = DispatchSemaphore(value: 0)
-        loopFinishedSemaphore = sem
+        let exitState = LoopExitState()
+        loopExitState = exitState
         let thread = Thread { [weak self] in
-            defer { sem.signal() }
+            defer {
+                exitState.condition.lock()
+                exitState.finished = true
+                exitState.condition.broadcast()
+                exitState.condition.unlock()
+            }
             self?.decodeLoop()
         }
         thread.name = "com.luma.subtitledecoder"
-        thread.qualityOfService = .utility
+        thread.qualityOfService = .userInitiated
         decodeThread = thread
         thread.start()
     }
@@ -195,12 +205,16 @@ public final class SubtitleEngine: @unchecked Sendable {
 
     public func finishStopEmbeddedDecoder() {
         lock.lock()
-        let sem = loopFinishedSemaphore
+        let exitState = loopExitState
         let thread = decodeThread
         lock.unlock()
 
-        if let sem {
-            sem.wait()
+        if let exitState {
+            exitState.condition.lock()
+            while !exitState.finished {
+                exitState.condition.wait()
+            }
+            exitState.condition.unlock()
         } else if let thread, !thread.isFinished {
             while !thread.isFinished {
                 Thread.sleep(forTimeInterval: 0.002)
@@ -209,7 +223,7 @@ public final class SubtitleEngine: @unchecked Sendable {
 
         lock.lock()
         decodeThread = nil
-        loopFinishedSemaphore = nil
+        loopExitState = nil
         if codecContext != nil {
             avcodec_free_context(&codecContext)
         }

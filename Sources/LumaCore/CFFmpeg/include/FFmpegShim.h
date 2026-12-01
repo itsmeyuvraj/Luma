@@ -144,9 +144,9 @@ void ff_atomic_u64_store_release(FFAtomicUInt64 *a, uint64_t val);
 
 typedef struct FFAudioClockSnapshot {
     _Atomic uint64_t seq;
-    int64_t total_frames_written;
-    double end_pts_seconds;
-    uint64_t epoch;
+    _Atomic int64_t total_frames_written;
+    _Atomic uint64_t end_pts_bits;
+    _Atomic uint64_t epoch;
 } FFAudioClockSnapshot;
 
 void ff_audio_clock_init(FFAudioClockSnapshot *snap);

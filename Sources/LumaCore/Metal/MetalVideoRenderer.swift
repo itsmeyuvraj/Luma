@@ -21,6 +21,9 @@ private struct VideoRenderUniforms {
     var hasSubtitle: Int32
     var subtitleRect: SIMD4<Float>
     var subtitleNitsScale: Float
+    var _pad0: Float = 0
+    var _pad1: Float = 0
+    var _pad2: Float = 0
 }
 
 public final class MetalVideoRenderer: @unchecked Sendable {
@@ -371,9 +374,10 @@ public final class MetalVideoRenderer: @unchecked Sendable {
         guard let encoder = commandBuffer.makeRenderCommandEncoder(descriptor: renderPass) else {
             return
         }
+        precondition(MemoryLayout<VideoRenderUniforms>.size == MemoryLayout<VideoRenderUniforms>.stride)
         encoder.setRenderPipelineState(pipelineState)
-        encoder.setVertexBytes(&uniforms, length: MemoryLayout<VideoRenderUniforms>.stride, index: 0)
-        encoder.setFragmentBytes(&uniforms, length: MemoryLayout<VideoRenderUniforms>.stride, index: 0)
+        encoder.setVertexBytes(&uniforms, length: MemoryLayout<VideoRenderUniforms>.size, index: 0)
+        encoder.setFragmentBytes(&uniforms, length: MemoryLayout<VideoRenderUniforms>.size, index: 0)
         encoder.setFragmentTexture(bound.tex0, index: 0)
         encoder.setFragmentTexture(bound.tex1 ?? bound.tex0, index: 1)
         encoder.setFragmentTexture(bound.tex2 ?? bound.tex0, index: 2)

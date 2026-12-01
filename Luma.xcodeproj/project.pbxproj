@@ -46,6 +46,7 @@
 		B6AD0C775E172AB9CBFF3632 /* FFmpegShim.c in Sources */ = {isa = PBXBuildFile; fileRef = A6D80398EA45BFC375DA9C0D /* FFmpegShim.c */; };
 		B9D1BB8544D257ED05F74F64 /* AudioEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = EBDFA092905962685E19B374 /* AudioEngine.swift */; };
 		CEB99D125E44FD9A02E24EEF /* IOKit.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 6F218FC9D821BE5EB13EDA2F /* IOKit.framework */; };
+		D05E06EB1FAC37A68FA551A7 /* LumaStressTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A28C971B220C4CEA1ADA7CA8 /* LumaStressTests.swift */; };
 		D53E48C5A4D1951A3FB84B75 /* FFmpegShim.h in Headers */ = {isa = PBXBuildFile; fileRef = F76855900BB7626DA60E32F2 /* FFmpegShim.h */; settings = {ATTRIBUTES = (Public, ); }; };
 		DE0CB7E4DFC59BC886ACD4D6 /* LumaCore.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 3B6DC94A989CA8D0EA8BA367 /* LumaCore.framework */; };
 		E169C58AC24119EFAE72D7C8 /* SubtitleEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = DEBA16FBE0763E05E44C4E76 /* SubtitleEngine.swift */; };
@@ -127,6 +128,7 @@
 		98E8991C50197C5BD08D5ACB /* LumaCoreTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LumaCoreTests.swift; sourceTree = "<group>"; };
 		9A9F127244268DD59A30F2AC /* AppDelegate.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppDelegate.swift; sourceTree = "<group>"; };
 		A26C5B6B5F6CE2DEF728FAAB /* AudioToolbox.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = AudioToolbox.framework; path = System/Library/Frameworks/AudioToolbox.framework; sourceTree = SDKROOT; };
+		A28C971B220C4CEA1ADA7CA8 /* LumaStressTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LumaStressTests.swift; sourceTree = "<group>"; };
 		A6D80398EA45BFC375DA9C0D /* FFmpegShim.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = FFmpegShim.c; sourceTree = "<group>"; };
 		AE8A2A1D2CF0DF4F17E4F1DA /* Metal.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = Metal.framework; path = System/Library/Frameworks/Metal.framework; sourceTree = SDKROOT; };
 		AF7E51A3A843F55D38B0AF50 /* ThumbnailGenerator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ThumbnailGenerator.swift; sourceTree = "<group>"; };
@@ -281,6 +283,7 @@
 			isa = PBXGroup;
 			children = (
 				98E8991C50197C5BD08D5ACB /* LumaCoreTests.swift */,
+				A28C971B220C4CEA1ADA7CA8 /* LumaStressTests.swift */,
 			);
 			path = LumaCoreTests;
 			sourceTree = "<group>";
@@ -481,6 +484,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				AA67271703D55A21311B53C3 /* LumaCoreTests.swift in Sources */,
+				D05E06EB1FAC37A68FA551A7 /* LumaStressTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

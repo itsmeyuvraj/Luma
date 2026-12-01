@@ -15,6 +15,9 @@ struct VideoRenderUniforms {
     int hasSubtitle;          // 0 = none, 1 = screen-space text, 2 = video-space PGS bitmap
     float4 subtitleRect;      // x, y, width, height in normalized [0,1] UV space
     float subtitleNitsScale;  // e.g. 1.4 (140 nits) in SDR-white=1.0 linear units
+    float _pad0;
+    float _pad1;
+    float _pad2;
 };
 
 struct VertexOut {
