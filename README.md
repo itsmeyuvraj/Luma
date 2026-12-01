@@ -14,26 +14,33 @@ Luma is a modern macOS media player designed for smooth, low‑latency playback 
 - **Robust testing** – a comprehensive suite of unit and integration tests covering playback, seeking, and UI interactions.
 
 ## Installation
-### Pre‑built Release
-A signed release bundle is available in the `dist/` folder. To install:
-```bash
-open dist/Luma.app
-```
-Drag the app to your `/Applications` folder.
-
-### Homebrew (Cask)
-Install the standalone `/Applications/Luma.app` bundle directly via the tap (macOS 14+ / Apple Silicon):
+### Homebrew (Recommended)
+Install Luma directly into `/Applications/Luma.app` via the Homebrew tap (macOS 14+ / Apple Silicon):
 
 ```bash
 brew tap itsmeyuvraj/tap
 brew install luma
 ```
 
-Or in a single command without running `brew tap` separately:
+Or install in one command without running `brew tap` separately:
 
 ```bash
 brew install itsmeyuvraj/tap/luma
 ```
+
+Upgrade or uninstall:
+
+```bash
+brew upgrade --cask luma
+brew uninstall --cask luma
+```
+
+### Pre‑built Release
+If you built the bundle locally in `dist/`:
+```bash
+open dist/Luma.app
+```
+Drag the app to your `/Applications` folder.
 
 ## Building from Source
 #### Prerequisites
