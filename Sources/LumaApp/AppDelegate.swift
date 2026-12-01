@@ -474,9 +474,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
     // MARK: - NSMenuItemValidation
 
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
-        // Avoid triggering bare single-key playback shortcuts while typing in NSOpenPanel or another window.
+        // Avoid triggering bare single-key playback shortcuts while typing in NSOpenPanel, another window, or an open sheet.
         if menuItem.keyEquivalentModifierMask.isEmpty, !menuItem.keyEquivalent.isEmpty {
-            if NSApp.keyWindow !== windowController?.window || NSApp.keyWindow?.firstResponder is NSTextView {
+            if NSApp.keyWindow !== windowController?.window ||
+               windowController?.window?.attachedSheet != nil ||
+               (windowController?.hudModel.showAISubtitleSheet ?? false) ||
+               NSApp.keyWindow?.firstResponder is NSTextView {
                 return false
             }
         }

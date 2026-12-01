@@ -64,7 +64,7 @@ DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer xcodebuild \
   -derivedDataPath .build/DerivedData build
 ./Scripts/bundle_standalone.sh
 ```
-The resulting `.app` bundle will be placed in `dist/Luma.app`. You can also generate a verified zip archive for Homebrew Cask distribution with `./Scripts/package_cask.sh 1.0.4`.
+The resulting `.app` bundle will be placed in `dist/Luma.app`. You can also generate a verified zip archive for Homebrew Cask distribution with `./Scripts/package_cask.sh 1.0.5`.
 
 ## Usage
 - Launch **Luma** from the Applications folder or via the command line:

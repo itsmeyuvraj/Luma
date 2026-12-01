@@ -108,11 +108,7 @@ struct FloatingHUDView: View {
                 if hudModel.showStatsOverlay && session.metadata != nil && !hudModel.isPiPActive {
                     VStack {
                         HStack {
-                            StatsOverlayView(
-                                stats: session.stats,
-                                scalingMode: session.scalingMode,
-                                aspectRatioMode: session.aspectRatioMode
-                            )
+                            StatsOverlayView(session: session)
                             Spacer()
                         }
                         Spacer()
@@ -211,28 +207,52 @@ struct FloatingHUDView: View {
 
                 if session.metadata != nil && hudModel.isHUDVisible {
                     if hudModel.isPiPActive {
-                        pipMiniHUD
-                            .transition(.opacity)
+                        PiPMiniHUDView(
+                            session: session,
+                            onTogglePiP: onTogglePiP,
+                            onUserInteraction: onUserInteraction
+                        )
+                        .transition(.opacity)
                     } else {
-                        bottomControlHUD(preferPreviewBelow: previewBelow)
-                            .contentShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
-                            .gesture(hudDragGesture(canvasSize: canvasSize))
-                            .background(
-                                GeometryReader { hudGeo in
-                                    let globalFrame = hudGeo.frame(in: .global)
-                                    Color.clear
-                                        .onAppear {
-                                            hudSize = hudGeo.size
-                                            onHUDFrameChanged?(globalFrame)
-                                        }
-                                        .onChange(of: globalFrame) { _, newFrame in
-                                            hudSize = newFrame.size
-                                            onHUDFrameChanged?(newFrame)
-                                        }
-                                }
-                            )
-                            .position(x: centerPoint.x, y: centerPoint.y)
-                            .transition(.opacity)
+                        BottomControlHUDView(
+                            session: session,
+                            hudModel: hudModel,
+                            showRemainingTime: $showRemainingTime,
+                            preferPreviewBelow: previewBelow,
+                            speedPresets: speedPresets,
+                            onOpenExternalSubtitle: onOpenExternalSubtitle,
+                            onToggleFullscreen: onToggleFullscreen,
+                            onTogglePiP: onTogglePiP,
+                            onCaptureScreenshot: onCaptureScreenshot,
+                            onUserInteraction: onUserInteraction,
+                            onSelectAspectRatio: onSelectAspectRatio,
+                            onStartAISubtitles: {
+                                aiSheetTranslateOnly = false
+                                hudModel.showAISubtitleSheet = true
+                            },
+                            onStartAITranslate: {
+                                aiSheetTranslateOnly = true
+                                hudModel.showAISubtitleSheet = true
+                            }
+                        )
+                        .contentShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+                        .gesture(hudDragGesture(canvasSize: canvasSize))
+                        .background(
+                            GeometryReader { hudGeo in
+                                let globalFrame = hudGeo.frame(in: .global)
+                                Color.clear
+                                    .onAppear {
+                                        hudSize = hudGeo.size
+                                        onHUDFrameChanged?(globalFrame)
+                                    }
+                                    .onChange(of: globalFrame) { _, newFrame in
+                                        hudSize = newFrame.size
+                                        onHUDFrameChanged?(newFrame)
+                                    }
+                            }
+                        )
+                        .position(x: centerPoint.x, y: centerPoint.y)
+                        .transition(.opacity)
                     }
                 } else {
                     Color.clear
@@ -346,35 +366,6 @@ struct FloatingHUDView: View {
         }
     }
 
-    private var pipMiniHUD: some View {
-        VStack {
-            Spacer()
-            HStack(spacing: 8) {
-                Button {
-                    onUserInteraction()
-                    session.togglePlayPause()
-                } label: {
-                    Image(systemName: session.state == .playing ? "pause.fill" : "play.fill")
-                        .font(.system(size: 14, weight: .semibold))
-                }
-                .buttonStyle(MetalTransportButtonStyle(diameter: 32))
-
-                Button {
-                    onTogglePiP()
-                } label: {
-                    Image(systemName: "pip.exit")
-                        .font(.system(size: 13))
-                }
-                .buttonStyle(MetalIconButtonStyle(size: 28))
-                .help("Exit Picture in Picture (⌥⌘P)")
-            }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 6)
-            .brushedMetalCapsule(.panel, translucent: true)
-            .padding(.bottom, 14)
-        }
-    }
-
     private func defaultHUDCenter(in canvasSize: CGSize) -> CGPoint {
         let halfW = min(hudSize.width, max(100, canvasSize.width - 32)) * 0.5
         let halfH = hudSize.height * 0.5
@@ -439,8 +430,57 @@ struct FloatingHUDView: View {
         .padding(28)
         .brushedMetalSurface(.panel, cornerRadius: 20, translucent: false)
     }
+}
 
-    private func bottomControlHUD(preferPreviewBelow: Bool) -> some View {
+private struct PiPMiniHUDView: View {
+    @Bindable var session: MediaSession
+    let onTogglePiP: () -> Void
+    let onUserInteraction: () -> Void
+
+    var body: some View {
+        VStack {
+            Spacer()
+            HStack(spacing: 8) {
+                Button {
+                    onUserInteraction()
+                    session.togglePlayPause()
+                } label: {
+                    Image(systemName: session.state == .playing ? "pause.fill" : "play.fill")
+                        .font(.system(size: 14, weight: .semibold))
+                }
+                .buttonStyle(MetalTransportButtonStyle(diameter: 32))
+
+                Button(action: onTogglePiP) {
+                    Image(systemName: "pip.exit")
+                        .font(.system(size: 13))
+                }
+                .buttonStyle(MetalIconButtonStyle(size: 28))
+                .help("Exit Picture in Picture (⌥⌘P)")
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+            .brushedMetalCapsule(.panel, translucent: true)
+            .padding(.bottom, 14)
+        }
+    }
+}
+
+private struct BottomControlHUDView: View {
+    let session: MediaSession
+    @Bindable var hudModel: HUDVisibilityModel
+    @Binding var showRemainingTime: Bool
+    let preferPreviewBelow: Bool
+    let speedPresets: [Double]
+    let onOpenExternalSubtitle: () -> Void
+    let onToggleFullscreen: () -> Void
+    let onTogglePiP: () -> Void
+    let onCaptureScreenshot: () -> Void
+    let onUserInteraction: () -> Void
+    let onSelectAspectRatio: ((VideoAspectRatioMode) -> Void)?
+    let onStartAISubtitles: () -> Void
+    let onStartAITranslate: () -> Void
+
+    var body: some View {
         VStack(spacing: 10) {
             ScrubTimelineRow(
                 session: session,
@@ -450,71 +490,33 @@ struct FloatingHUDView: View {
             )
 
             HStack(spacing: 12) {
-                HStack(spacing: 4) {
-                    if !(session.metadata?.chapters.isEmpty ?? true) {
-                        Button {
-                            onUserInteraction()
-                            session.previousChapter()
-                        } label: {
-                            Image(systemName: "backward.end.fill")
-                                .font(.system(size: 12))
-                        }
-                        .buttonStyle(MetalIconButtonStyle(size: 28))
-                        .help("Previous Chapter (⌥←)")
-                    }
+                TransportControlsRow(session: session, onUserInteraction: onUserInteraction)
+                    .padding(.horizontal, 5)
+                    .padding(.vertical, 3)
+                    .brushedMetalCapsule(.recessed, translucent: false, showsShadow: false)
 
-                    Button {
-                        onUserInteraction()
-                        session.seekRelative(-10)
-                    } label: {
-                        Image(systemName: "gobackward.10")
-                            .font(.system(size: 14))
-                    }
-                    .buttonStyle(MetalIconButtonStyle(size: 30))
-
-                    Button {
-                        onUserInteraction()
-                        session.togglePlayPause()
-                    } label: {
-                        Image(systemName: session.state == .playing ? "pause.fill" : "play.fill")
-                            .font(.system(size: 16, weight: .semibold))
-                    }
-                    .buttonStyle(MetalTransportButtonStyle(diameter: 38))
-                    .padding(.horizontal, 2)
-
-                    Button {
-                        onUserInteraction()
-                        session.seekRelative(10)
-                    } label: {
-                        Image(systemName: "goforward.10")
-                            .font(.system(size: 14))
-                    }
-                    .buttonStyle(MetalIconButtonStyle(size: 30))
-
-                    if !(session.metadata?.chapters.isEmpty ?? true) {
-                        Button {
-                            onUserInteraction()
-                            session.nextChapter()
-                        } label: {
-                            Image(systemName: "forward.end.fill")
-                                .font(.system(size: 12))
-                        }
-                        .buttonStyle(MetalIconButtonStyle(size: 28))
-                        .help("Next Chapter (⌥→)")
-                    }
-                }
-                .padding(.horizontal, 5)
-                .padding(.vertical, 3)
-                .brushedMetalCapsule(.recessed, translucent: false, showsShadow: false)
-
-                volumeControls
+                VolumeControlsView(session: session, onUserInteraction: onUserInteraction)
 
                 Spacer()
 
                 HStack(spacing: 4) {
-                    speedMenu
-                    scalingMenu
-                    tracksMenu
+                    SpeedMenuView(
+                        session: session,
+                        speedPresets: speedPresets,
+                        onUserInteraction: onUserInteraction
+                    )
+                    ScalingMenuView(
+                        session: session,
+                        onUserInteraction: onUserInteraction,
+                        onSelectAspectRatio: onSelectAspectRatio
+                    )
+                    TracksMenuView(
+                        session: session,
+                        onOpenExternalSubtitle: onOpenExternalSubtitle,
+                        onUserInteraction: onUserInteraction,
+                        onStartAISubtitles: onStartAISubtitles,
+                        onStartAITranslate: onStartAITranslate
+                    )
 
                     Button {
                         onUserInteraction()
@@ -536,9 +538,7 @@ struct FloatingHUDView: View {
                     .buttonStyle(MetalIconButtonStyle(size: 29))
                     .help("Screenshot (⌘S)")
 
-                    Button {
-                        onTogglePiP()
-                    } label: {
+                    Button(action: onTogglePiP) {
                         Image(systemName: "pip.enter")
                             .font(.system(size: 13))
                     }
@@ -573,8 +573,74 @@ struct FloatingHUDView: View {
         .frame(maxWidth: 780)
         .brushedMetalSurface(.panel, cornerRadius: 20, translucent: true)
     }
+}
 
-    private var volumeControls: some View {
+private struct TransportControlsRow: View {
+    @Bindable var session: MediaSession
+    let onUserInteraction: () -> Void
+
+    var body: some View {
+        HStack(spacing: 4) {
+            if !(session.metadata?.chapters.isEmpty ?? true) {
+                Button {
+                    onUserInteraction()
+                    session.previousChapter()
+                } label: {
+                    Image(systemName: "backward.end.fill")
+                        .font(.system(size: 12))
+                }
+                .buttonStyle(MetalIconButtonStyle(size: 28))
+                .help("Previous Chapter (⌥←)")
+            }
+
+            Button {
+                onUserInteraction()
+                session.seekRelative(-10)
+            } label: {
+                Image(systemName: "gobackward.10")
+                    .font(.system(size: 14))
+            }
+            .buttonStyle(MetalIconButtonStyle(size: 30))
+
+            Button {
+                onUserInteraction()
+                session.togglePlayPause()
+            } label: {
+                Image(systemName: session.state == .playing ? "pause.fill" : "play.fill")
+                    .font(.system(size: 16, weight: .semibold))
+            }
+            .buttonStyle(MetalTransportButtonStyle(diameter: 38))
+            .padding(.horizontal, 2)
+
+            Button {
+                onUserInteraction()
+                session.seekRelative(10)
+            } label: {
+                Image(systemName: "goforward.10")
+                    .font(.system(size: 14))
+            }
+            .buttonStyle(MetalIconButtonStyle(size: 30))
+
+            if !(session.metadata?.chapters.isEmpty ?? true) {
+                Button {
+                    onUserInteraction()
+                    session.nextChapter()
+                } label: {
+                    Image(systemName: "forward.end.fill")
+                        .font(.system(size: 12))
+                }
+                .buttonStyle(MetalIconButtonStyle(size: 28))
+                .help("Next Chapter (⌥→)")
+            }
+        }
+    }
+}
+
+private struct VolumeControlsView: View {
+    @Bindable var session: MediaSession
+    let onUserInteraction: () -> Void
+
+    var body: some View {
         HStack(spacing: 6) {
             Button {
                 onUserInteraction()
@@ -613,8 +679,14 @@ struct FloatingHUDView: View {
             return "speaker.wave.2.fill"
         }
     }
+}
 
-    private var speedMenu: some View {
+private struct SpeedMenuView: View {
+    @Bindable var session: MediaSession
+    let speedPresets: [Double]
+    let onUserInteraction: () -> Void
+
+    var body: some View {
         Menu {
             ForEach(speedPresets, id: \.self) { rate in
                 Button {
@@ -622,14 +694,14 @@ struct FloatingHUDView: View {
                     session.setRate(rate)
                 } label: {
                     if abs(session.playbackRate - rate) < 0.01 {
-                        Label(formatRate(rate), systemImage: "checkmark")
+                        Label(formatRateLabel(rate), systemImage: "checkmark")
                     } else {
-                        Text(formatRate(rate))
+                        Text(formatRateLabel(rate))
                     }
                 }
             }
         } label: {
-            Text(formatRate(session.playbackRate))
+            Text(formatRateLabel(session.playbackRate))
                 .font(.system(size: 11, weight: .semibold, design: .monospaced))
                 .foregroundStyle(.white.opacity(0.92))
                 .padding(.horizontal, 9)
@@ -641,8 +713,14 @@ struct FloatingHUDView: View {
         .fixedSize()
         .help("Playback Speed ([ / ])")
     }
+}
 
-    private var scalingMenu: some View {
+private struct ScalingMenuView: View {
+    @Bindable var session: MediaSession
+    let onUserInteraction: () -> Void
+    let onSelectAspectRatio: ((VideoAspectRatioMode) -> Void)?
+
+    var body: some View {
         Menu {
             Menu("Aspect Ratio (\(session.aspectRatioMode.shortName))") {
                 ForEach(VideoAspectRatioMode.allCases) { mode in
@@ -704,8 +782,16 @@ struct FloatingHUDView: View {
         .fixedSize()
         .help("Aspect Ratio (R), Scaling & Loop Settings")
     }
+}
 
-    private var tracksMenu: some View {
+private struct TracksMenuView: View {
+    @Bindable var session: MediaSession
+    let onOpenExternalSubtitle: () -> Void
+    let onUserInteraction: () -> Void
+    let onStartAISubtitles: () -> Void
+    let onStartAITranslate: () -> Void
+
+    var body: some View {
         Menu {
             if let audioTracks = session.metadata?.audioTracks, !audioTracks.isEmpty {
                 Section("Audio") {
@@ -781,8 +867,7 @@ struct FloatingHUDView: View {
                 Divider()
                 Button {
                     onUserInteraction()
-                    aiSheetTranslateOnly = false
-                    hudModel.showAISubtitleSheet = true
+                    onStartAISubtitles()
                 } label: {
                     Label("Generate AI Subtitles (On-Device)…", systemImage: "sparkles")
                 }
@@ -790,8 +875,7 @@ struct FloatingHUDView: View {
                 if session.hasTranslatableTextSubtitles {
                     Button {
                         onUserInteraction()
-                        aiSheetTranslateOnly = true
-                        hudModel.showAISubtitleSheet = true
+                        onStartAITranslate()
                     } label: {
                         Label("Translate Current Subtitles…", systemImage: "translate")
                     }
@@ -879,10 +963,10 @@ struct FloatingHUDView: View {
         .fixedSize()
         .help("Audio, Subtitles & Chapters")
     }
+}
 
-    private func formatRate(_ rate: Double) -> String {
-        rate == floor(rate) ? String(format: "%.0fx", rate) : String(format: "%.2gx", rate)
-    }
+private func formatRateLabel(_ rate: Double) -> String {
+    rate == floor(rate) ? String(format: "%.0fx", rate) : String(format: "%.2gx", rate)
 }
 
 private struct PlaylistDrawerView: View {
@@ -1017,7 +1101,7 @@ private struct MachinedVolumeSlider: View {
 }
 
 private struct ScrubTimelineRow: View {
-    @Bindable var session: MediaSession
+    let session: MediaSession
     @Binding var showRemainingTime: Bool
     let preferPreviewBelow: Bool
     let onUserInteraction: () -> Void
@@ -1030,29 +1114,25 @@ private struct ScrubTimelineRow: View {
     @State private var previewTimestamp: TimeInterval = 0
 
     var body: some View {
-        let total = max(0.01, session.duration)
-        let activeTime = isDragging ? dragProgress * total : session.currentTime
-        let activeProgress = min(1.0, max(0.0, activeTime / total))
-
         HStack(spacing: 10) {
-            Text(formatTimestamp(activeTime))
-                .font(.system(size: 11, weight: .medium, design: .monospaced))
-                .foregroundStyle(.white.opacity(0.85))
-                .frame(width: 56, alignment: .trailing)
+            TimelineElapsedLabel(session: session, isDragging: isDragging, dragProgress: dragProgress)
 
             GeometryReader { geo in
                 let trackWidth = max(1, geo.size.width)
                 let previewProgress = isDragging ? dragProgress : hoverProgress
-                let previewTime = previewProgress * total
 
                 ZStack(alignment: .leading) {
                     if isHovering || isDragging {
-                        hoverThumbnailCard(time: previewTime)
-                            .position(
-                                x: min(max(94, previewProgress * trackWidth), max(94, trackWidth - 94)),
-                                y: preferPreviewBelow ? 94 : -66
-                            )
-                            .allowsHitTesting(false)
+                        HoverThumbnailPreviewCard(
+                            session: session,
+                            previewImage: previewImage,
+                            progress: previewProgress
+                        )
+                        .position(
+                            x: min(max(94, previewProgress * trackWidth), max(94, trackWidth - 94)),
+                            y: preferPreviewBelow ? 94 : -66
+                        )
+                        .allowsHitTesting(false)
                     }
 
                     Capsule()
@@ -1060,40 +1140,27 @@ private struct ScrubTimelineRow: View {
                         .frame(height: (isHovering || isDragging) ? 7 : 5)
                         .recessedMetalGroove(cornerRadius: 3.5)
 
-                    if let a = session.loopStart, let b = session.loopEnd, total > 0 {
-                        let startR = min(1.0, max(0.0, a / total))
-                        let endR = min(1.0, max(startR, b / total))
-                        Capsule()
-                            .fill(Color.orange.opacity(0.85))
-                            .frame(width: max(3, (endR - startR) * trackWidth), height: (isHovering || isDragging) ? 7 : 5)
-                            .offset(x: startR * trackWidth)
-                    }
+                    TimelineABLoopLayer(
+                        session: session,
+                        trackWidth: trackWidth,
+                        barHeight: (isHovering || isDragging) ? 7 : 5
+                    )
 
-                    Capsule()
-                        .fill(
-                            LinearGradient(
-                                colors: [Color(white: 0.98), Color(white: 0.74)],
-                                startPoint: .top,
-                                endPoint: .bottom
-                            )
-                        )
-                        .frame(width: max(0, trackWidth * activeProgress), height: (isHovering || isDragging) ? 6 : 4)
+                    TimelineProgressLayer(
+                        session: session,
+                        trackWidth: trackWidth,
+                        barHeight: (isHovering || isDragging) ? 6 : 4,
+                        knobSize: (isHovering || isDragging) ? 14 : 11,
+                        isHovering: isHovering,
+                        isDragging: isDragging,
+                        dragProgress: dragProgress
+                    )
 
-                    if let chapters = session.metadata?.chapters, total > 0 {
-                        ForEach(chapters) { ch in
-                            let ratio = min(1.0, max(0.0, ch.startTime / total))
-                            if ratio > 0.01 && ratio < 0.99 {
-                                Rectangle()
-                                    .fill(.black.opacity(0.8))
-                                    .frame(width: 2, height: (isHovering || isDragging) ? 8 : 6)
-                                    .offset(x: trackWidth * ratio - 1)
-                            }
-                        }
-                    }
-
-                    let knobSize: CGFloat = (isHovering || isDragging) ? 14 : 11
-                    MachinedThumbKnob(diameter: knobSize, isActive: isHovering || isDragging)
-                        .offset(x: max(0, min(trackWidth - knobSize, trackWidth * activeProgress - knobSize * 0.5)))
+                    TimelineChapterMarkersLayer(
+                        session: session,
+                        trackWidth: trackWidth,
+                        markerHeight: (isHovering || isDragging) ? 8 : 6
+                    )
                 }
                 .frame(height: 22)
                 .contentShape(Rectangle())
@@ -1103,7 +1170,7 @@ private struct ScrubTimelineRow: View {
                         isHovering = true
                         let p = min(1.0, max(0.0, location.x / trackWidth))
                         hoverProgress = p
-                        requestThumbnail(for: p * total)
+                        requestThumbnail(for: p * max(0.01, session.duration))
                     case .ended:
                         isHovering = false
                     }
@@ -1115,13 +1182,13 @@ private struct ScrubTimelineRow: View {
                             onUserInteraction()
                             let p = min(1.0, max(0.0, value.location.x / trackWidth))
                             dragProgress = p
-                            requestThumbnail(for: p * total)
+                            requestThumbnail(for: p * max(0.01, session.duration))
                         }
                         .onEnded { value in
                             let p = min(1.0, max(0.0, value.location.x / trackWidth))
                             isDragging = false
                             onUserInteraction()
-                            session.seek(to: p * total)
+                            session.seek(to: p * max(0.01, session.duration))
                         }
                 )
             }
@@ -1131,46 +1198,15 @@ private struct ScrubTimelineRow: View {
                 showRemainingTime.toggle()
                 onUserInteraction()
             } label: {
-                let text = showRemainingTime
-                    ? "-\(formatTimestamp(max(0, session.duration - activeTime)))"
-                    : formatTimestamp(session.duration)
-                Text(text)
-                    .font(.system(size: 11, weight: .medium, design: .monospaced))
-                    .foregroundStyle(.white.opacity(0.72))
-                    .frame(width: 60, alignment: .leading)
+                TimelineDurationLabel(
+                    session: session,
+                    showRemainingTime: showRemainingTime,
+                    isDragging: isDragging,
+                    dragProgress: dragProgress
+                )
             }
             .buttonStyle(.plain)
         }
-    }
-
-    private func hoverThumbnailCard(time: TimeInterval) -> some View {
-        VStack(spacing: 4) {
-            if let img = previewImage {
-                Image(nsImage: img)
-                    .resizable()
-                    .aspectRatio(contentMode: .fill)
-                    .frame(width: 176, height: 99)
-                    .clipped()
-                    .clipShape(RoundedRectangle(cornerRadius: 8))
-            }
-
-            VStack(spacing: 1) {
-                Text(formatTimestamp(time))
-                    .font(.system(size: 11, weight: .semibold, design: .monospaced))
-                    .foregroundStyle(.white)
-                if let ch = session.chapter(at: time) {
-                    Text(ch.title)
-                        .font(.system(size: 10))
-                        .foregroundStyle(.white.opacity(0.72))
-                        .lineLimit(1)
-                }
-            }
-            .padding(.horizontal, 8)
-            .padding(.vertical, 3)
-        }
-        .padding(6)
-        .frame(width: 188)
-        .brushedMetalSurface(.card, cornerRadius: 11, translucent: true)
     }
 
     private func requestThumbnail(for seconds: TimeInterval) {
@@ -1188,12 +1224,158 @@ private struct ScrubTimelineRow: View {
     }
 }
 
-struct StatsOverlayView: View {
-    let stats: PlaybackStats
-    let scalingMode: VideoScalingMode
-    let aspectRatioMode: VideoAspectRatioMode
+private struct TimelineElapsedLabel: View {
+    @Bindable var session: MediaSession
+    let isDragging: Bool
+    let dragProgress: Double
 
     var body: some View {
+        let total = max(0.01, session.duration)
+        let activeTime = isDragging ? dragProgress * total : session.currentTime
+        Text(formatTimestamp(activeTime))
+            .font(.system(size: 11, weight: .medium, design: .monospaced))
+            .foregroundStyle(.white.opacity(0.85))
+            .frame(width: 56, alignment: .trailing)
+    }
+}
+
+private struct TimelineDurationLabel: View {
+    @Bindable var session: MediaSession
+    let showRemainingTime: Bool
+    let isDragging: Bool
+    let dragProgress: Double
+
+    private var durationText: String {
+        let total = session.duration
+        guard showRemainingTime else {
+            return formatTimestamp(total)
+        }
+        let active = isDragging ? dragProgress * max(0.01, total) : session.currentTime
+        return "-\(formatTimestamp(max(0, total - active)))"
+    }
+
+    var body: some View {
+        Text(durationText)
+            .font(.system(size: 11, weight: .medium, design: .monospaced))
+            .foregroundStyle(.white.opacity(0.72))
+            .frame(width: 60, alignment: .leading)
+    }
+}
+
+private struct TimelineABLoopLayer: View {
+    @Bindable var session: MediaSession
+    let trackWidth: CGFloat
+    let barHeight: CGFloat
+
+    var body: some View {
+        let total = session.duration
+        if let a = session.loopStart, let b = session.loopEnd, total > 0 {
+            let startR = min(1.0, max(0.0, a / total))
+            let endR = min(1.0, max(startR, b / total))
+            Capsule()
+                .fill(Color.orange.opacity(0.85))
+                .frame(width: max(3, (endR - startR) * trackWidth), height: barHeight)
+                .offset(x: startR * trackWidth)
+        }
+    }
+}
+
+private struct TimelineProgressLayer: View {
+    @Bindable var session: MediaSession
+    let trackWidth: CGFloat
+    let barHeight: CGFloat
+    let knobSize: CGFloat
+    let isHovering: Bool
+    let isDragging: Bool
+    let dragProgress: Double
+
+    var body: some View {
+        let total = max(0.01, session.duration)
+        let activeTime = isDragging ? dragProgress * total : session.currentTime
+        let activeProgress = min(1.0, max(0.0, activeTime / total))
+
+        ZStack(alignment: .leading) {
+            Capsule()
+                .fill(
+                    LinearGradient(
+                        colors: [Color(white: 0.98), Color(white: 0.74)],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                )
+                .frame(width: max(0, trackWidth * activeProgress), height: barHeight)
+
+            MachinedThumbKnob(diameter: knobSize, isActive: isHovering || isDragging)
+                .offset(x: max(0, min(trackWidth - knobSize, trackWidth * activeProgress - knobSize * 0.5)))
+        }
+    }
+}
+
+private struct TimelineChapterMarkersLayer: View {
+    @Bindable var session: MediaSession
+    let trackWidth: CGFloat
+    let markerHeight: CGFloat
+
+    var body: some View {
+        let total = session.duration
+        if let chapters = session.metadata?.chapters, total > 0 {
+            ForEach(chapters) { ch in
+                let ratio = min(1.0, max(0.0, ch.startTime / total))
+                if ratio > 0.01 && ratio < 0.99 {
+                    Rectangle()
+                        .fill(.black.opacity(0.8))
+                        .frame(width: 2, height: markerHeight)
+                        .offset(x: trackWidth * ratio - 1)
+                }
+            }
+        }
+    }
+}
+
+private struct HoverThumbnailPreviewCard: View {
+    @Bindable var session: MediaSession
+    let previewImage: NSImage?
+    let progress: Double
+
+    var body: some View {
+        let previewTime = progress * max(0.01, session.duration)
+        VStack(spacing: 4) {
+            if let img = previewImage {
+                Image(nsImage: img)
+                    .resizable()
+                    .aspectRatio(contentMode: .fill)
+                    .frame(width: 176, height: 99)
+                    .clipped()
+                    .clipShape(RoundedRectangle(cornerRadius: 8))
+            }
+
+            VStack(spacing: 1) {
+                Text(formatTimestamp(previewTime))
+                    .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                    .foregroundStyle(.white)
+                if let ch = session.chapter(at: previewTime) {
+                    Text(ch.title)
+                        .font(.system(size: 10))
+                        .foregroundStyle(.white.opacity(0.72))
+                        .lineLimit(1)
+                }
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 3)
+        }
+        .padding(6)
+        .frame(width: 188)
+        .brushedMetalSurface(.card, cornerRadius: 11, translucent: true)
+    }
+}
+
+struct StatsOverlayView: View {
+    @Bindable var session: MediaSession
+
+    var body: some View {
+        let stats = session.stats
+        let scalingMode = session.scalingMode
+        let aspectRatioMode = session.aspectRatioMode
         VStack(alignment: .leading, spacing: 6) {
             Text("APPLE SILICON PIPELINE")
                 .font(.system(size: 10, weight: .bold, design: .monospaced))

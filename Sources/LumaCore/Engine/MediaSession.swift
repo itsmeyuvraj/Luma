@@ -68,6 +68,8 @@ public final class MediaSession: @unchecked Sendable {
     @ObservationIgnored private let timerLock = NSLock()
     @ObservationIgnored private let sleepAssertionLock = NSLock()
     @ObservationIgnored private let frameStateLock = NSLock()
+    @ObservationIgnored private let screenshotLock = NSLock()
+    @ObservationIgnored private var screenshotRenderer: MetalVideoRenderer?
     @ObservationIgnored private var openGeneration: UInt64 = 0
     @ObservationIgnored private var activeAudioEpoch: UInt64 = 0
     @ObservationIgnored private var hasAudioStream = false
@@ -234,17 +236,21 @@ public final class MediaSession: @unchecked Sendable {
 
             setStreamPresence(hasVideo: hasVideo, hasAudio: hasAudio)
 
-            if sIdx >= 0, let sStream = demuxer.streamPointer(at: sIdx) {
-                try? subtitleEngine.configureEmbedded(stream: sStream, epoch: sEpoch)
-                subtitleEngine.startEmbeddedDecoder()
-            }
-
             guard isCurrentOpenGeneration(currentOpenGen) else {
                 teardownPipeline(updatePublishedState: false, persistProgress: false)
                 return
             }
 
-            loadMatchingDirectExternalSubtitle(for: url, generation: currentOpenGen)
+            let loadedDirectExternal = loadMatchingDirectExternalSubtitle(for: url, generation: currentOpenGen)
+            if loadedDirectExternal {
+                if sIdx >= 0 {
+                    _ = demuxer.selectStream(kind: .subtitle, streamIndex: -1)
+                    sIdx = -1
+                }
+            } else if sIdx >= 0, let sStream = demuxer.streamPointer(at: sIdx) {
+                try? subtitleEngine.configureEmbedded(stream: sStream, epoch: sEpoch)
+                subtitleEngine.startEmbeddedDecoder()
+            }
 
             frameStateLock.lock()
             currentVideoCodecName = videoTrackInfo?.codecName.uppercased() ?? "-"
@@ -363,6 +369,7 @@ public final class MediaSession: @unchecked Sendable {
         videoDecoder.finishStop()
         audioDecoder.finishStop()
         subtitleEngine.finishStopEmbeddedDecoder()
+        subtitleEngine.clearExternal()
         thumbnailGenerator.close()
         demuxer.finishClose()
         audioRingBuffer.reset(initialPTS: 0, epoch: 0)
@@ -491,13 +498,20 @@ public final class MediaSession: @unchecked Sendable {
         if state == .playing {
             pause()
         }
-        if let next = videoDecoder.frameQueue.popBlocking(timeout: 0.25) {
+        let current = getLastPresentedFrame()
+        while let next = videoDecoder.frameQueue.popBlocking(timeout: 0.25) {
+            if let current,
+               next.epoch == current.epoch,
+               abs(next.pts - current.pts) < 1e-6 {
+                continue
+            }
             setLastPresentedFrame(next)
             clock.reset(to: next.pts, paused: true)
             onFrameNeedsImmediateDisplay?(next)
             updateUI {
                 self.currentTime = next.pts
             }
+            return
         }
     }
 
@@ -575,10 +589,18 @@ public final class MediaSession: @unchecked Sendable {
         }
     }
 
-    public func captureScreenshot(to directoryURL: URL? = nil, renderer: MetalVideoRenderer? = MetalVideoRenderer()) -> URL? {
-        guard let frame = getLastPresentedFrame(), let renderer else { return nil }
+    public func captureScreenshot(to directoryURL: URL? = nil, renderer: MetalVideoRenderer? = nil) -> URL? {
+        guard let frame = getLastPresentedFrame() else { return nil }
         let cue = currentSubtitleCueForRender()
-        guard let pngData = renderer.renderToPNGData(
+        screenshotLock.lock()
+        if renderer == nil && screenshotRenderer == nil {
+            screenshotRenderer = MetalVideoRenderer()
+        }
+        guard let activeRenderer = renderer ?? screenshotRenderer else {
+            screenshotLock.unlock()
+            return nil
+        }
+        let pngData = activeRenderer.renderToPNGData(
             frame: frame,
             subtitleCue: cue,
             edrHeadroom: currentEDRHeadroom,
@@ -586,7 +608,9 @@ public final class MediaSession: @unchecked Sendable {
             subtitleScale: subtitleScale,
             subtitleFontStyle: subtitleFontStyle,
             subtitleBackgroundStyle: subtitleBackgroundStyle
-        ) else {
+        )
+        screenshotLock.unlock()
+        guard let pngData else {
             return nil
         }
 
@@ -690,11 +714,17 @@ public final class MediaSession: @unchecked Sendable {
     public func loadExternalSubtitle(url: URL) throws {
         cancelAISubtitles()
         try subtitleEngine.loadExternalFile(at: url)
+        subtitleEngine.stopEmbeddedDecoder()
+        _ = demuxer.selectStream(kind: .subtitle, streamIndex: -1)
         updateUI {
             self.externalSubtitleURL = url
             self.generatedSubtitleLabel = nil
             self.selectedSubtitleTrackID = -1
         }
+    }
+
+    public var isEmbeddedSubtitleDecoderActive: Bool {
+        subtitleEngine.isEmbeddedDecoderRunning
     }
 
     public var hasTranslatableTextSubtitles: Bool {
@@ -1639,6 +1669,7 @@ public final class MediaSession: @unchecked Sendable {
             self.setActiveAudioEpoch(newEpoch)
             self.videoDecoder.flushForSeek(newEpoch: newEpoch, discardUntil: committedTarget, tolerance: tolerance)
             self.audioDecoder.flushForSeek(newEpoch: newEpoch, discardUntil: committedTarget)
+            self.audioEngine.resetForSeek()
             self.subtitleEngine.flushForSeek(newEpoch: newEpoch)
         }
     }
@@ -1704,8 +1735,9 @@ public final class MediaSession: @unchecked Sendable {
         chapters.last(where: { time >= $0.startTime })
     }
 
-    private func loadMatchingDirectExternalSubtitle(for videoURL: URL, generation: UInt64) {
-        guard videoURL.isFileURL else { return }
+    @discardableResult
+    private func loadMatchingDirectExternalSubtitle(for videoURL: URL, generation: UInt64) -> Bool {
+        guard videoURL.isFileURL else { return false }
 
         let baseURL = videoURL.deletingPathExtension()
         let preferred = [
@@ -1720,9 +1752,10 @@ public final class MediaSession: @unchecked Sendable {
                     guard self.isCurrentOpenGeneration(generation) else { return }
                     self.externalSubtitleURL = candidate
                 }
-                return
+                return true
             }
         }
+        return false
     }
 
     private func scheduleAsyncExternalSubtitleDiscovery(for videoURL: URL, generation: UInt64) {

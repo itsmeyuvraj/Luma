@@ -633,6 +633,17 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate {
     }
 
     private func handleKeyDown(_ event: NSEvent) -> Bool {
+        if hudModel.showAISubtitleSheet {
+            if event.keyCode == 53 {
+                hudModel.showAISubtitleSheet = false
+                return true
+            }
+            return false
+        }
+        if window?.attachedSheet != nil || window?.firstResponder is NSTextView {
+            return false
+        }
+
         let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
         let char = event.charactersIgnoringModifiers?.lowercased() ?? ""
 

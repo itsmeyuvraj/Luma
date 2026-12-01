@@ -372,6 +372,7 @@ final class LumaStressTests: XCTestCase {
         let finalRSS = currentResidentMemoryBytes()
         let deltaBytes = finalRSS > warmupRSS ? (finalRSS - warmupRSS) : 0
         let deltaMB = Double(deltaBytes) / (1024.0 * 1024.0)
+        print(String(format: "[STRESS_METRIC] 4k_hdr_rss_delta_mb=%.2f", deltaMB))
         XCTAssertLessThan(deltaMB, 64.0, "Resident memory grew by \(String(format: "%.1f", deltaMB)) MB over 50 4K frames")
 
         // Decode HLG stream and verify it is not double tone-mapped / crushed by BT.2390 at headroom 1.0.
@@ -649,6 +650,7 @@ final class LumaStressTests: XCTestCase {
             return Double(state >> 32) / Double(UInt32.max)
         }
 
+        var maxSeekDispatchSeconds = 0.0
         for i in 0..<40 {
             let target = nextUnit() * 10.5
             let t0 = CACurrentMediaTime()
@@ -658,6 +660,7 @@ final class LumaStressTests: XCTestCase {
                 session.seek(to: target)
             }
             let dispatchElapsed = CACurrentMediaTime() - t0
+            maxSeekDispatchSeconds = max(maxSeekDispatchSeconds, dispatchElapsed)
             XCTAssertLessThan(dispatchElapsed, 0.150, "Seek dispatch #\(i) blocked for \(dispatchElapsed)s (>150ms)")
 
             if i % 7 == 0 {
@@ -673,6 +676,7 @@ final class LumaStressTests: XCTestCase {
             }
             RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.095))
         }
+        print(String(format: "[STRESS_METRIC] max_seek_dispatch_ms=%.2f", maxSeekDispatchSeconds * 1000.0))
 
         stopFlag.lock.lock()
         stopFlag.stop = true
@@ -724,6 +728,9 @@ final class LumaStressTests: XCTestCase {
         let mid = stabilizedOffsets.count / 2
         let firstHalfMean = stabilizedOffsets[..<mid].reduce(0, +) / Double(mid)
         let secondHalfMean = stabilizedOffsets[mid...].reduce(0, +) / Double(stabilizedOffsets.count - mid)
+        let minOffset = stabilizedOffsets.min() ?? 0
+        let maxOffset = stabilizedOffsets.max() ?? 0
+        print(String(format: "[STRESS_METRIC] vfr_av_sync_min_ms=%.2f max_ms=%.2f drift_ms=%.2f samples=%d", minOffset, maxOffset, secondHalfMean - firstHalfMean, stabilizedOffsets.count))
         XCTAssertLessThan(
             abs(secondHalfMean - firstHalfMean), 35.0,
             "Monotonic A/V sync drift detected across VFR stream: \(firstHalfMean)ms -> \(secondHalfMean)ms"

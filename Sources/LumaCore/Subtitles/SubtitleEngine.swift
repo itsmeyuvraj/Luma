@@ -140,6 +140,12 @@ public final class SubtitleEngine: @unchecked Sendable {
         lock.unlock()
     }
 
+    public var isEmbeddedDecoderRunning: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return decodeThread != nil
+    }
+
     public func configureEmbedded(stream: UnsafeMutablePointer<AVStream>, epoch: UInt64) throws {
         stopEmbeddedDecoder()
 

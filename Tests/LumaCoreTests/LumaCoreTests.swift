@@ -1570,4 +1570,276 @@ final class LumaCoreTests: XCTestCase {
         )
         XCTAssertEqual(streamWithoutTitle.displayName, "clip.mp4")
     }
+
+    func testStepForwardAfterSeekDoesNotRepeatFrame() throws {
+        let ffmpegPath = "/opt/homebrew/bin/ffmpeg"
+        try XCTSkipUnless(FileManager.default.isExecutableFile(atPath: ffmpegPath), "ffmpeg CLI not found")
+
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("luma_step_seek_\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let mp4URL = dir.appendingPathComponent("clip.mp4")
+        let storeURL = dir.appendingPathComponent("history.json")
+        let gen = Process()
+        gen.executableURL = URL(fileURLWithPath: ffmpegPath)
+        gen.arguments = [
+            "-y", "-loglevel", "error",
+            "-f", "lavfi", "-i", "testsrc2=size=320x180:rate=24:duration=4",
+            "-c:v", "libx264", "-preset", "ultrafast", "-g", "24", "-bf", "2",
+            mp4URL.path
+        ]
+        try gen.run()
+        gen.waitUntilExit()
+        XCTAssertEqual(gen.terminationStatus, 0)
+
+        let session = MediaSession(historyStore: PlaybackHistoryStore(storeURL: storeURL))
+        defer { session.close() }
+
+        final class DisplayedFrames: @unchecked Sendable {
+            let lock = NSLock()
+            var ptsList: [TimeInterval] = []
+        }
+        let displayed = DisplayedFrames()
+        session.onFrameNeedsImmediateDisplay = { frame in
+            displayed.lock.lock()
+            displayed.ptsList.append(frame.pts)
+            displayed.lock.unlock()
+        }
+
+        session.open(url: mp4URL, autoPlay: false, restoreHistory: false)
+        XCTAssertEqual(session.state, .paused)
+
+        displayed.lock.lock()
+        displayed.ptsList.removeAll()
+        displayed.lock.unlock()
+
+        session.seek(to: 1.5)
+        let deadline = Date().addingTimeInterval(3.0)
+        while Date() < deadline {
+            displayed.lock.lock()
+            let gotSeek = !displayed.ptsList.isEmpty
+            displayed.lock.unlock()
+            if gotSeek { break }
+            RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.02))
+        }
+
+        displayed.lock.lock()
+        let postSeekPTS = displayed.ptsList.last
+        displayed.lock.unlock()
+        let firstPTS = try XCTUnwrap(postSeekPTS, "Expected post-seek frame notification")
+
+        session.stepForwardFrame()
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05))
+        displayed.lock.lock()
+        let afterFirstStepPTS = displayed.ptsList.last
+        displayed.lock.unlock()
+        let secondPTS = try XCTUnwrap(afterFirstStepPTS)
+        XCTAssertGreaterThan(secondPTS, firstPTS + 0.01, "First stepForwardFrame() after seek repeated PTS \(firstPTS)")
+
+        session.stepForwardFrame()
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05))
+        displayed.lock.lock()
+        let afterSecondStepPTS = displayed.ptsList.last
+        displayed.lock.unlock()
+        let thirdPTS = try XCTUnwrap(afterSecondStepPTS)
+        XCTAssertGreaterThan(thirdPTS, secondPTS + 0.01, "Second stepForwardFrame() did not advance past \(secondPTS)")
+    }
+
+    func testSidecarSubtitleSkipsEmbeddedDecoderAndClearsTrackID() throws {
+        let ffmpegPath = "/opt/homebrew/bin/ffmpeg"
+        try XCTSkipUnless(FileManager.default.isExecutableFile(atPath: ffmpegPath), "ffmpeg CLI not found")
+
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("luma_sidecar_\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let embeddedSRT = dir.appendingPathComponent("embedded.srt")
+        try "1\n00:00:00,000 --> 00:00:03,000\nEmbedded Track Text\n"
+            .write(to: embeddedSRT, atomically: true, encoding: .utf8)
+
+        let mkvURL = dir.appendingPathComponent("movie.mkv")
+        let sidecarSRT = dir.appendingPathComponent("movie.srt")
+        let storeURL = dir.appendingPathComponent("history.json")
+
+        let gen = Process()
+        gen.executableURL = URL(fileURLWithPath: ffmpegPath)
+        gen.arguments = [
+            "-y", "-loglevel", "error",
+            "-f", "lavfi", "-i", "testsrc2=size=320x180:rate=24:duration=3",
+            "-i", embeddedSRT.path,
+            "-map", "0:v:0",
+            "-map", "1:s:0",
+            "-c:v", "libx264", "-preset", "ultrafast",
+            "-c:s", "srt",
+            mkvURL.path
+        ]
+        try gen.run()
+        gen.waitUntilExit()
+        XCTAssertEqual(gen.terminationStatus, 0)
+
+        try "1\n00:00:00,000 --> 00:00:03,000\nSidecar Subtitle Line\n"
+            .write(to: sidecarSRT, atomically: true, encoding: .utf8)
+
+        let session = MediaSession(historyStore: PlaybackHistoryStore(storeURL: storeURL))
+        defer { session.close() }
+        session.open(url: mkvURL, autoPlay: false, restoreHistory: false)
+
+        XCTAssertEqual(session.metadata?.subtitleTracks.count, 1)
+        XCTAssertEqual(session.externalSubtitleURL?.standardizedFileURL, sidecarSRT.standardizedFileURL)
+        XCTAssertEqual(session.selectedSubtitleTrackID, -1)
+        XCTAssertFalse(session.isEmbeddedSubtitleDecoderActive, "Embedded subtitle decoder must not run when sidecar loads")
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.1))
+        let cue = session.currentSubtitleCueForRender()
+        XCTAssertEqual(cue?.text, "Sidecar Subtitle Line")
+    }
+
+    func testAudioEngineRateScaledLatencyAndSeekReset() {
+        let ring = SPSCAudioRingBuffer(capacityFrames: 8192, channels: 2, sampleRate: 48_000)
+        var samples = [Float](repeating: 0.1, count: 4800 * 2)
+        let written = samples.withUnsafeBufferPointer { buf in
+            ring.write(samples: buf.baseAddress!, frameCount: 4800, chunkStartPTS: 10.0, epoch: 1)
+        }
+        XCTAssertEqual(written, 4800)
+
+        XCTAssertEqual(AudioEngine.mediaLatencySeconds(wallLatency: 0.05, rate: 2.0), 0.10, accuracy: 1e-6)
+        XCTAssertEqual(AudioEngine.mediaLatencySeconds(wallLatency: 0.04, rate: 0.5), 0.02, accuracy: 1e-6)
+
+        let audio = AudioEngine(ringBuffer: ring, sampleRate: 48_000)
+        audio.setRate(1.0)
+        let latencyAt1x = audio.outputLatencySeconds
+        let pts1x = audio.currentAudioClockPTS(expectedEpoch: 1)
+        XCTAssertEqual(pts1x ?? -1, max(0.0, 10.0 - latencyAt1x), accuracy: 1e-4)
+
+        audio.setRate(2.0)
+        XCTAssertEqual(audio.currentRate, 2.0, accuracy: 1e-6)
+        let latencyAt2x = audio.outputLatencySeconds
+        XCTAssertGreaterThanOrEqual(latencyAt2x, 0.0)
+        let pts2x = audio.currentAudioClockPTS(expectedEpoch: 1)
+        XCTAssertEqual(pts2x ?? -1, max(0.0, 10.0 - latencyAt2x * 2.0), accuracy: 1e-4)
+
+        audio.resetForSeek()
+        XCTAssertEqual(audio.currentRate, 2.0, accuracy: 1e-6)
+        audio.stop()
+    }
+
+    func testMetalRendererScalingBypassAndUpscaleApplication() throws {
+        XCTAssertEqual(
+            MetalVideoRenderer.effectiveScalingMode(
+                .lanczos3, videoWidth: 1920, videoHeight: 1080,
+                drawableWidth: 1920, drawableHeight: 1080, aspectRatioMode: .original
+            ),
+            .bilinear
+        )
+        XCTAssertEqual(
+            MetalVideoRenderer.effectiveScalingMode(
+                .lanczos3, videoWidth: 1920, videoHeight: 1080,
+                drawableWidth: 1920, drawableHeight: 1200, aspectRatioMode: .original
+            ),
+            .bilinear
+        )
+        XCTAssertEqual(
+            MetalVideoRenderer.effectiveScalingMode(
+                .lanczos3, videoWidth: 3840, videoHeight: 1600,
+                drawableWidth: 1920, drawableHeight: 1080, aspectRatioMode: .original
+            ),
+            .bilinear
+        )
+        XCTAssertEqual(
+            MetalVideoRenderer.effectiveScalingMode(
+                .lanczos3, videoWidth: 1920, videoHeight: 1080,
+                drawableWidth: 1280, drawableHeight: 720, aspectRatioMode: .fill
+            ),
+            .bilinear
+        )
+        XCTAssertEqual(
+            MetalVideoRenderer.effectiveScalingMode(
+                .lanczos3, videoWidth: 1280, videoHeight: 720,
+                drawableWidth: 2560, drawableHeight: 1440, aspectRatioMode: .original
+            ),
+            .lanczos3
+        )
+        XCTAssertEqual(
+            MetalVideoRenderer.effectiveScalingMode(
+                .bicubic, videoWidth: 1280, videoHeight: 720,
+                drawableWidth: 1920, drawableHeight: 1080, aspectRatioMode: .stretch
+            ),
+            .bicubic
+        )
+
+        // End-to-end GPU check using a sharp 16x16 checkerboard pixel buffer.
+        let srcW = 16
+        let srcH = 16
+        var pbOut: CVPixelBuffer?
+        let status = CVPixelBufferCreate(
+            kCFAllocatorDefault,
+            srcW, srcH,
+            kCVPixelFormatType_32BGRA,
+            [kCVPixelBufferMetalCompatibilityKey: true] as CFDictionary,
+            &pbOut
+        )
+        XCTAssertEqual(status, kCVReturnSuccess)
+        let pb = try XCTUnwrap(pbOut)
+        CVPixelBufferLockBaseAddress(pb, [])
+        if let base = CVPixelBufferGetBaseAddress(pb) {
+            let bpr = CVPixelBufferGetBytesPerRow(pb)
+            let ptr = base.assumingMemoryBound(to: UInt8.self)
+            for y in 0..<srcH {
+                for x in 0..<srcW {
+                    let bright: UInt8 = ((x + y) & 1) == 0 ? 240 : 16
+                    let off = y * bpr + x * 4
+                    ptr[off] = bright
+                    ptr[off + 1] = bright
+                    ptr[off + 2] = bright
+                    ptr[off + 3] = 255
+                }
+            }
+        }
+        CVPixelBufferUnlockBaseAddress(pb, [])
+
+        let frame = DecodedVideoFrame(
+            storage: .pixelBuffer(PixelBufferBox(pb)),
+            pts: 0.0,
+            duration: 1.0 / 24.0,
+            epoch: 1,
+            width: srcW,
+            height: srcH,
+            isHardware: true,
+            bitDepth: 8,
+            colorInfo: .defaultSDR
+        )
+        let renderer = try XCTUnwrap(MetalVideoRenderer())
+
+        func readPixels(_ tex: MTLTexture) -> [Float16] {
+            var px = [Float16](repeating: 0, count: tex.width * tex.height * 4)
+            px.withUnsafeMutableBytes { raw in
+                tex.getBytes(
+                    raw.baseAddress!,
+                    bytesPerRow: tex.width * 4 * MemoryLayout<Float16>.stride,
+                    from: MTLRegionMake2D(0, 0, tex.width, tex.height),
+                    mipmapLevel: 0
+                )
+            }
+            return px
+        }
+
+        // 1:1 and downscaled must bypass Lanczos-3 identically to bilinear.
+        for size in [CGSize(width: 16, height: 16), CGSize(width: 8, height: 8)] {
+            let bilinearTex = try XCTUnwrap(renderer.renderOffscreen(frame: frame, targetSize: size, scalingMode: .bilinear))
+            let lanczosTex = try XCTUnwrap(renderer.renderOffscreen(frame: frame, targetSize: size, scalingMode: .lanczos3))
+            let bPx = readPixels(bilinearTex)
+            let lPx = readPixels(lanczosTex)
+            let maxDiff = zip(bPx, lPx).map { abs(Float($0) - Float($1)) }.max() ?? 0
+            XCTAssertEqual(maxDiff, 0.0, accuracy: 1e-4, "Expected bypass at \(Int(size.width))x\(Int(size.height))")
+        }
+
+        // 4x upscale must apply Lanczos-3 visibly differently from bilinear.
+        let upSize = CGSize(width: 64, height: 64)
+        let upBilinear = try XCTUnwrap(renderer.renderOffscreen(frame: frame, targetSize: upSize, scalingMode: .bilinear))
+        let upLanczos = try XCTUnwrap(renderer.renderOffscreen(frame: frame, targetSize: upSize, scalingMode: .lanczos3))
+        let upDiff = zip(readPixels(upBilinear), readPixels(upLanczos)).map { abs(Float($0) - Float($1)) }.max() ?? 0
+        XCTAssertGreaterThan(upDiff, 0.02, "Expected Lanczos-3 upscale output to differ meaningfully from bilinear")
+    }
 }

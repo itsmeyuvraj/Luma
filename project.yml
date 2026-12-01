@@ -63,8 +63,14 @@ targets:
           - $(inherited)
           - "@executable_path/../Frameworks"
           - "@loader_path/Frameworks"
-          - /opt/homebrew/opt/ffmpeg/lib
         CLANG_ALLOW_NON_MODULAR_INCLUDES_IN_FRAMEWORK_MODULES: YES
+      configs:
+        Debug:
+          LD_RUNPATH_SEARCH_PATHS:
+            - $(inherited)
+            - "@executable_path/../Frameworks"
+            - "@loader_path/Frameworks"
+            - /opt/homebrew/opt/ffmpeg/lib
     dependencies:
       - sdk: Metal.framework
       - sdk: MetalKit.framework
@@ -103,7 +109,12 @@ targets:
         LD_RUNPATH_SEARCH_PATHS:
           - $(inherited)
           - "@executable_path/../Frameworks"
-          - /opt/homebrew/opt/ffmpeg/lib
+      configs:
+        Debug:
+          LD_RUNPATH_SEARCH_PATHS:
+            - $(inherited)
+            - "@executable_path/../Frameworks"
+            - /opt/homebrew/opt/ffmpeg/lib
     dependencies:
       - target: LumaCore
         embed: true

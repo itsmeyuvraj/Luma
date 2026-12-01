@@ -27,14 +27,25 @@ private struct VideoRenderUniforms {
 }
 
 public final class MetalVideoRenderer: @unchecked Sendable {
+    private struct SoftwareTextureSlot {
+        var y: MTLTexture?
+        var u: MTLTexture?
+        var v: MTLTexture?
+    }
+
+    private final class SemaphoreBox: @unchecked Sendable {
+        let semaphore = DispatchSemaphore(value: 3)
+    }
+
     public let device: MTLDevice
     private let commandQueue: MTLCommandQueue
     private let pipelineState: MTLRenderPipelineState
     private var textureCache: CVMetalTextureCache?
 
-    private var swYTexture: MTLTexture?
-    private var swUTexture: MTLTexture?
-    private var swVTexture: MTLTexture?
+    private var swTextureRing: [SoftwareTextureSlot] = Array(repeating: SoftwareTextureSlot(), count: 3)
+    private var swRingIndex: Int = 0
+    private let swSemaphoreBox = SemaphoreBox()
+    private var offscreenSwSlot = SoftwareTextureSlot()
     private var swBGRAScratch: [UInt8] = []
     private var swsContext: UnsafeMutablePointer<SwsContext>?
     private var swsWidth: Int32 = 0
@@ -149,6 +160,7 @@ public final class MetalVideoRenderer: @unchecked Sendable {
                 subtitleScale: subtitleScale,
                 subtitleFontStyle: subtitleFontStyle,
                 subtitleBackgroundStyle: subtitleBackgroundStyle,
+                isLiveRender: true,
                 commandBuffer: commandBuffer
             )
         } else if let encoder = commandBuffer.makeRenderCommandEncoder(descriptor: pass) {
@@ -208,6 +220,7 @@ public final class MetalVideoRenderer: @unchecked Sendable {
             subtitleScale: subtitleScale,
             subtitleFontStyle: subtitleFontStyle,
             subtitleBackgroundStyle: subtitleBackgroundStyle,
+            isLiveRender: false,
             commandBuffer: commandBuffer
         )
 
@@ -307,9 +320,19 @@ public final class MetalVideoRenderer: @unchecked Sendable {
         subtitleScale: Float,
         subtitleFontStyle: SubtitleFontStyle,
         subtitleBackgroundStyle: SubtitleBackgroundStyle,
+        isLiveRender: Bool,
         commandBuffer: MTLCommandBuffer
     ) {
-        guard let bound = bindTextures(for: frame) else {
+        var acquiredSoftwarePermit = false
+        if isLiveRender, case .softwareFrame = frame.storage {
+            swSemaphoreBox.semaphore.wait()
+            acquiredSoftwarePermit = true
+        }
+
+        guard let bound = bindTextures(for: frame, isLiveRender: isLiveRender) else {
+            if acquiredSoftwarePermit {
+                swSemaphoreBox.semaphore.signal()
+            }
             if let encoder = commandBuffer.makeRenderCommandEncoder(descriptor: renderPass) {
                 encoder.endEncoding()
             }
@@ -319,6 +342,14 @@ public final class MetalVideoRenderer: @unchecked Sendable {
         let scale = Self.computeVideoScale(
             videoWidth: CGFloat(frame.width),
             videoHeight: CGFloat(frame.height),
+            drawableWidth: targetSize.width,
+            drawableHeight: targetSize.height,
+            aspectRatioMode: aspectRatioMode
+        )
+        let effectiveScaling = Self.effectiveScalingMode(
+            scalingMode,
+            videoWidth: frame.width,
+            videoHeight: frame.height,
             drawableWidth: targetSize.width,
             drawableHeight: targetSize.height,
             aspectRatioMode: aspectRatioMode
@@ -362,7 +393,7 @@ public final class MetalVideoRenderer: @unchecked Sendable {
             colorMatrix: frame.colorInfo.matrix.rawValue,
             transfer: frame.colorInfo.transfer.rawValue,
             isWideGamutBT2020: frame.colorInfo.isWideGamutBT2020 ? 1 : 0,
-            scalingMode: scalingMode.rawValue,
+            scalingMode: effectiveScaling.rawValue,
             bitScale: bound.bitScale,
             edrHeadroom: max(1.0, edrHeadroom),
             masteringMaxNits: max(100.0, contentPeak),
@@ -372,6 +403,9 @@ public final class MetalVideoRenderer: @unchecked Sendable {
         )
 
         guard let encoder = commandBuffer.makeRenderCommandEncoder(descriptor: renderPass) else {
+            if acquiredSoftwarePermit {
+                swSemaphoreBox.semaphore.signal()
+            }
             return
         }
         precondition(MemoryLayout<VideoRenderUniforms>.size == MemoryLayout<VideoRenderUniforms>.stride)
@@ -387,7 +421,9 @@ public final class MetalVideoRenderer: @unchecked Sendable {
 
         let retainedRefs = UncheckedCVTextureRefs(bound.cvRefs)
         let retainedFrame = frame
+        let permitBox = acquiredSoftwarePermit ? swSemaphoreBox : nil
         commandBuffer.addCompletedHandler { _ in
+            permitBox?.semaphore.signal()
             _ = (retainedRefs, retainedFrame)
         }
     }
@@ -408,12 +444,17 @@ public final class MetalVideoRenderer: @unchecked Sendable {
         var cvRefs: [CVMetalTexture] = []
     }
 
-    private func bindTextures(for frame: DecodedVideoFrame) -> BoundPlaneTextures? {
+    private func bindTextures(for frame: DecodedVideoFrame, isLiveRender: Bool) -> BoundPlaneTextures? {
         switch frame.storage {
         case .pixelBuffer(let box):
             return bindCVPixelBuffer(box.buffer)
         case .softwareFrame(let frameBox):
-            return uploadSoftwareFrame(frameBox.pointer)
+            if isLiveRender {
+                let slotIdx = swRingIndex
+                swRingIndex = (swRingIndex + 1) % swTextureRing.count
+                return uploadSoftwareFrame(frameBox.pointer, into: &swTextureRing[slotIdx])
+            }
+            return uploadSoftwareFrame(frameBox.pointer, into: &offscreenSwSlot)
         }
     }
 
@@ -502,7 +543,10 @@ public final class MetalVideoRenderer: @unchecked Sendable {
         return (cvTex, mtlTex)
     }
 
-    private func uploadSoftwareFrame(_ frame: UnsafeMutablePointer<AVFrame>) -> BoundPlaneTextures? {
+    private func uploadSoftwareFrame(
+        _ frame: UnsafeMutablePointer<AVFrame>,
+        into slot: inout SoftwareTextureSlot
+    ) -> BoundPlaneTextures? {
         let width = Int(frame.pointee.width)
         let height = Int(frame.pointee.height)
         guard width > 0, height > 0 else { return nil }
@@ -513,8 +557,10 @@ public final class MetalVideoRenderer: @unchecked Sendable {
             let isP010 = (fmt == AV_PIX_FMT_P010LE)
             let yFmt: MTLPixelFormat = isP010 ? .r16Unorm : .r8Unorm
             let uvFmt: MTLPixelFormat = isP010 ? .rg16Unorm : .rg8Unorm
-            let yTex = ensureTexture(&swYTexture, width: width, height: height, format: yFmt)
-            let uvTex = ensureTexture(&swUTexture, width: width / 2, height: height / 2, format: uvFmt)
+            let chromaW = max(1, (width + 1) / 2)
+            let chromaH = max(1, (height + 1) / 2)
+            let yTex = ensureTexture(&slot.y, width: width, height: height, format: yFmt)
+            let uvTex = ensureTexture(&slot.u, width: chromaW, height: chromaH, format: uvFmt)
 
             if let yTex, let uvTex, let yPtr = frame.pointee.data.0, let uvPtr = frame.pointee.data.1 {
                 yTex.replace(
@@ -524,7 +570,7 @@ public final class MetalVideoRenderer: @unchecked Sendable {
                     bytesPerRow: Int(frame.pointee.linesize.0)
                 )
                 uvTex.replace(
-                    region: MTLRegionMake2D(0, 0, width / 2, height / 2),
+                    region: MTLRegionMake2D(0, 0, chromaW, chromaH),
                     mipmapLevel: 0,
                     withBytes: uvPtr,
                     bytesPerRow: Int(frame.pointee.linesize.1)
@@ -540,12 +586,14 @@ public final class MetalVideoRenderer: @unchecked Sendable {
             let depth = Int(desc.pointee.comp.0.depth)
             let is16 = depth > 8
             let planeFormat: MTLPixelFormat = is16 ? .r16Unorm : .r8Unorm
-            let chromaW = max(1, width >> Int(desc.pointee.log2_chroma_w))
-            let chromaH = max(1, height >> Int(desc.pointee.log2_chroma_h))
+            let log2W = Int(desc.pointee.log2_chroma_w)
+            let log2H = Int(desc.pointee.log2_chroma_h)
+            let chromaW = max(1, (width + (1 << log2W) - 1) >> log2W)
+            let chromaH = max(1, (height + (1 << log2H) - 1) >> log2H)
 
-            if let yTex = ensureTexture(&swYTexture, width: width, height: height, format: planeFormat),
-               let uTex = ensureTexture(&swUTexture, width: chromaW, height: chromaH, format: planeFormat),
-               let vTex = ensureTexture(&swVTexture, width: chromaW, height: chromaH, format: planeFormat),
+            if let yTex = ensureTexture(&slot.y, width: width, height: height, format: planeFormat),
+               let uTex = ensureTexture(&slot.u, width: chromaW, height: chromaH, format: planeFormat),
+               let vTex = ensureTexture(&slot.v, width: chromaW, height: chromaH, format: planeFormat),
                let yData = frame.pointee.data.0,
                let uData = frame.pointee.data.1,
                let vData = frame.pointee.data.2 {
@@ -594,7 +642,7 @@ public final class MetalVideoRenderer: @unchecked Sendable {
         }
 
         guard let sws = swsContext,
-              let bgraTex = ensureTexture(&swYTexture, width: width, height: height, format: .bgra8Unorm) else {
+              let bgraTex = ensureTexture(&slot.y, width: width, height: height, format: .bgra8Unorm) else {
             return nil
         }
 
@@ -725,6 +773,33 @@ public final class MetalVideoRenderer: @unchecked Sendable {
         cachedSubtitleBackgroundStyle = backgroundStyle
         cachedSubtitleSize = CGSize(width: bmp.width, height: bmp.height)
         return (tex, cachedSubtitleSize)
+    }
+
+    /// Bypasses multi-tap upscaling shaders when neither axis actually upscales above native source resolution.
+    public static func effectiveScalingMode(
+        _ requested: VideoScalingMode,
+        videoWidth: Int,
+        videoHeight: Int,
+        drawableWidth: CGFloat,
+        drawableHeight: CGFloat,
+        aspectRatioMode: VideoAspectRatioMode
+    ) -> VideoScalingMode {
+        guard videoWidth > 0, videoHeight > 0, drawableWidth > 0, drawableHeight > 0 else {
+            return requested
+        }
+        let scale = computeVideoScale(
+            videoWidth: CGFloat(videoWidth),
+            videoHeight: CGFloat(videoHeight),
+            drawableWidth: drawableWidth,
+            drawableHeight: drawableHeight,
+            aspectRatioMode: aspectRatioMode
+        )
+        let renderedW = drawableWidth * CGFloat(scale.x)
+        let renderedH = drawableHeight * CGFloat(scale.y)
+        if renderedW <= CGFloat(videoWidth) + 0.5 && renderedH <= CGFloat(videoHeight) + 0.5 {
+            return .bilinear
+        }
+        return requested
     }
 
     public static func computeVideoScale(

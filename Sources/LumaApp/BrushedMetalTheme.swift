@@ -235,13 +235,10 @@ struct BrushedMetalSurfaceModifier<S: InsettableShape>: ViewModifier {
                     )
 
                     if includeGrain {
-                        GeometryReader { proxy in
-                            Image(nsImage: BrushedMetalTexture.sharedImage)
-                                .resizable(resizingMode: .tile)
-                                .frame(width: proxy.size.width, height: proxy.size.height)
-                                .blendMode(.overlay)
-                                .opacity(elevation.grainOpacity)
-                        }
+                        Image(nsImage: BrushedMetalTexture.sharedImage)
+                            .resizable(resizingMode: .tile)
+                            .blendMode(.overlay)
+                            .opacity(elevation.grainOpacity)
                     }
                 }
                 .clipShape(shape)
