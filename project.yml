@@ -84,7 +84,6 @@ targets:
       - sdk: CoreText.framework
       - sdk: AppKit.framework
       - sdk: IOKit.framework
-      - sdk: Network.framework
       - sdk: Speech.framework
         weak: true
       - sdk: Translation.framework

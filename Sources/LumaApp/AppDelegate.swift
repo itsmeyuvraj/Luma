@@ -10,9 +10,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
     private lazy var shortcutsController = KeyboardShortcutsWindowController()
 
     private var openRecentMenu: NSMenu?
-    private var appleTVMenu: NSMenu?
     private var speedMenu: NSMenu?
-    private var companionServer: CompanionMediaServer?
     private var aspectRatioMenu: NSMenu?
     private var upscalingMenu: NSMenu?
     private var audioTrackMenu: NSMenu?
@@ -39,11 +37,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
             self?.showKeyboardShortcutsMenuAction(nil)
         }
         self.windowController = controller
-        let server = CompanionMediaServer(historyStore: controller.session.historyStore)
-        self.companionServer = server
-        if server.isEnabledPreference {
-            server.start()
-        }
         self.hasFinishedLaunching = true
         presentPlayerWindow(controller)
 
@@ -98,7 +91,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
     }
 
     func applicationWillTerminate(_ notification: Notification) {
-        companionServer?.stop()
         windowController?.session.close()
         windowController?.session.flushHistory()
     }
@@ -120,39 +112,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
 
     @objc private func clearRecentMenuAction(_ sender: Any?) {
         windowController?.session.clearRecentFiles()
-    }
-
-    @objc private func toggleAppleTVServerMenuAction(_ sender: Any?) {
-        guard let server = companionServer else { return }
-        if server.isRunning {
-            server.stop()
-            server.isEnabledPreference = false
-        } else {
-            server.start()
-            server.isEnabledPreference = true
-        }
-    }
-
-    @objc private func addAppleTVFolderMenuAction(_ sender: Any?) {
-        guard let server = companionServer else { return }
-        let panel = NSOpenPanel()
-        panel.canChooseDirectories = true
-        panel.canChooseFiles = false
-        panel.allowsMultipleSelection = true
-        panel.prompt = "Share Folder with Apple TV"
-        if panel.runModal() == .OK {
-            for url in panel.urls {
-                server.addSharedFolder(url)
-            }
-            if !server.isRunning {
-                server.start()
-                server.isEnabledPreference = true
-            }
-        }
-    }
-
-    @objc private func clearAppleTVFoldersMenuAction(_ sender: Any?) {
-        companionServer?.clearSharedFolders()
     }
 
     @objc private func openSubtitleMenuAction(_ sender: Any?) {
@@ -402,7 +361,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         fileMenu.addItem(makeMenuItem(title: "Open Media…", action: #selector(openFileMenuAction(_:)), key: "o", modifiers: [.command]))
         fileMenu.addItem(makeMenuItem(title: "Add to Playlist…", action: #selector(addToPlaylistMenuAction(_:))))
         fileMenu.addItem(makeSubmenuItem(title: "Open Recent", assignTo: &openRecentMenu))
-        fileMenu.addItem(makeSubmenuItem(title: "Apple TV Streaming (LumaTV)", assignTo: &appleTVMenu))
         fileMenu.addItem(.separator())
         fileMenu.addItem(makeMenuItem(title: "Load Subtitle…", action: #selector(openSubtitleMenuAction(_:))))
         fileMenu.addItem(.separator())
@@ -687,40 +645,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
                 let item = makeMenuItem(title: title, action: #selector(selectSubtitleSizeMenuAction(_:)), representedObject: scale)
                 item.state = abs(current - scale) < 0.05 ? .on : .off
                 menu.addItem(item)
-            }
-            return
-        }
-
-        if menu === appleTVMenu {
-            menu.removeAllItems()
-            let running = companionServer?.isRunning ?? false
-            let toggleItem = makeMenuItem(
-                title: running ? "Apple TV Library Server: On" : "Enable Apple TV Library Server",
-                action: #selector(toggleAppleTVServerMenuAction(_:))
-            )
-            toggleItem.state = running ? .on : .off
-            menu.addItem(toggleItem)
-
-            let statusTitle: String
-            if let base = companionServer?.serverBaseURLString, running {
-                let count = companionServer?.sharedItemCount ?? 0
-                statusTitle = "Streaming \(count) item(s) at \(base)"
-            } else {
-                statusTitle = "Advertise this Mac to LumaTV via Bonjour"
-            }
-            let statusItem = NSMenuItem(title: statusTitle, action: nil, keyEquivalent: "")
-            statusItem.isEnabled = false
-            menu.addItem(statusItem)
-
-            menu.addItem(.separator())
-            menu.addItem(makeMenuItem(title: "Add Shared Folder…", action: #selector(addAppleTVFolderMenuAction(_:))))
-            if let folders = companionServer?.sharedFolders, !folders.isEmpty {
-                for folder in folders {
-                    let fItem = NSMenuItem(title: "Folder: \(folder.lastPathComponent)", action: nil, keyEquivalent: "")
-                    fItem.isEnabled = false
-                    menu.addItem(fItem)
-                }
-                menu.addItem(makeMenuItem(title: "Clear Shared Folders", action: #selector(clearAppleTVFoldersMenuAction(_:))))
             }
             return
         }

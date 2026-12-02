@@ -28,12 +28,6 @@
     <true/>
     <key>NSSpeechRecognitionUsageDescription</key>
     <string>Luma uses Apple on-device speech recognition to generate subtitles locally from your videos.</string>
-    <key>NSLocalNetworkUsageDescription</key>
-    <string>Luma advertises a local media library on your Wi-Fi network so LumaTV on Apple TV can stream your videos.</string>
-    <key>NSBonjourServices</key>
-    <array>
-        <string>_luma-companion._tcp</string>
-    </array>
     <key>NSSupportsAutomaticGraphicsSwitching</key>
     <true/>
     <key>CFBundleDocumentTypes</key>
