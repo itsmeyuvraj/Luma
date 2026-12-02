@@ -346,7 +346,11 @@ public final class VideoDecoder: @unchecked Sendable {
         ff_extract_frame_color_metadata(frame, &ffMeta)
         let width = Int(frame.pointee.width)
         let height = Int(frame.pointee.height)
-        let colorInfo = VideoColorInfo(ffmpeg: ffMeta, height: height)
+        lock.lock()
+        let streamPtr = self.streamPointer
+        lock.unlock()
+        let streamDoVi = streamPtr.map { UInt8(max(0, ff_stream_dovi_profile($0))) } ?? 0
+        let colorInfo = VideoColorInfo(ffmpeg: ffMeta, height: height, streamDoViProfile: streamDoVi)
 
         if let unmanagedBuffer = ff_frame_retain_cvpixelbuffer(frame) {
             let cvBuffer = unmanagedBuffer.takeRetainedValue()

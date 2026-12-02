@@ -3,15 +3,19 @@ import CFFmpeg
 import CoreAudio
 import Foundation
 
-/// Pull-based CoreAudio playback engine backed by AVAudioEngine + AVAudioUnitTimePitch.
+/// Pull-based CoreAudio playback engine backed by AVAudioEngine + AVAudioUnitTimePitch + AVAudioUnitEQ + lock-free Night DRC.
 public final class AudioEngine: @unchecked Sendable {
     private let engine = AVAudioEngine()
     private let timePitch = AVAudioUnitTimePitch()
+    private let eqNode = AVAudioUnitEQ(numberOfBands: 10)
     private var sourceNode: AVAudioSourceNode?
     private let ringBuffer: SPSCAudioRingBuffer
     private let sampleRate: Double
 
     private let playingFlagPtr: UnsafeMutablePointer<FFAtomicInt64>
+    private let preampBitsPtr: UnsafeMutablePointer<FFAtomicInt64>
+    private let drcEnabledPtr: UnsafeMutablePointer<FFAtomicInt64>
+    private let drcEnvelopePtr: UnsafeMutablePointer<Float>
     private let controlQueue = DispatchQueue(label: "com.luma.audio.control", qos: .userInitiated)
     private let stateLock = NSLock()
 
@@ -20,6 +24,8 @@ public final class AudioEngine: @unchecked Sendable {
     private var isMuted = false
     private var storedVolume: Float = 0.65
     private var rateValue: Double = 1.0
+    private var graphChannels: Int = 2
+    private var mixerState: AudioMixerState = .default
     private var preferredOutputDeviceID: AudioDeviceID?
     private var pendingRestartWorkItem: DispatchWorkItem?
     private var configObserver: NSObjectProtocol?
@@ -32,15 +38,34 @@ public final class AudioEngine: @unchecked Sendable {
     private var cachedOutputLatencySeconds: TimeInterval = 0.0
     private var cachedOutputDeviceID: AudioDeviceID = 0
     private var cachedOutputSampleRate: Double = 0.0
+    private var cachedOutputHardwareChannels: Int = 2
 
     public init(ringBuffer: SPSCAudioRingBuffer, sampleRate: Int = 48_000) {
         self.ringBuffer = ringBuffer
         self.sampleRate = Double(sampleRate)
         self.playingFlagPtr = UnsafeMutablePointer<FFAtomicInt64>.allocate(capacity: 1)
+        self.preampBitsPtr = UnsafeMutablePointer<FFAtomicInt64>.allocate(capacity: 1)
+        self.drcEnabledPtr = UnsafeMutablePointer<FFAtomicInt64>.allocate(capacity: 1)
+        self.drcEnvelopePtr = UnsafeMutablePointer<Float>.allocate(capacity: 1)
+        self.graphChannels = max(2, min(ringBuffer.maxChannels, ringBuffer.channels))
+
         ff_atomic_i64_init(playingFlagPtr, 0)
+        ff_atomic_i64_init(preampBitsPtr, Int64(bitPattern: UInt64(Float(0.0).bitPattern)))
+        ff_atomic_i64_init(drcEnabledPtr, 0)
+        drcEnvelopePtr.initialize(to: 0)
+
+        for (idx, freq) in AudioPreset.isoBandFrequencies.enumerated() where idx < eqNode.bands.count {
+            let band = eqNode.bands[idx]
+            band.filterType = .parametric
+            band.frequency = freq
+            band.bandwidth = 1.0
+            band.gain = 0.0
+            band.bypass = false
+        }
+        eqNode.bypass = true
 
         controlQueue.sync {
-            setupGraphOnControlQueue()
+            setupGraphOnControlQueue(channels: graphChannels)
             refreshLatencySnapshotOnControlQueue()
         }
 
@@ -88,6 +113,10 @@ public final class AudioEngine: @unchecked Sendable {
             }
         }
         playingFlagPtr.deallocate()
+        preampBitsPtr.deallocate()
+        drcEnabledPtr.deallocate()
+        drcEnvelopePtr.deinitialize(count: 1)
+        drcEnvelopePtr.deallocate()
     }
 
     public var currentVolume: Float {
@@ -124,6 +153,107 @@ public final class AudioEngine: @unchecked Sendable {
         stateLock.lock()
         defer { stateLock.unlock() }
         return cachedOutputSampleRate
+    }
+
+    public var hardwareOutputChannelCount: Int {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        return cachedOutputHardwareChannels
+    }
+
+    /// Allocation-free soft-clipper & Night-Mode DRC DSP applied cleanly per sample frame inside the render callback.
+    public static func applyDRCAndSoftLimiter(
+        channelBuffers: UnsafeBufferPointer<UnsafeMutablePointer<Float>>,
+        frameCount: Int,
+        preampDB: Float,
+        nightModeDRC: Bool,
+        envelope: inout Float,
+        sampleRate: Double
+    ) {
+        let chCount = channelBuffers.count
+        guard chCount > 0, frameCount > 0 else { return }
+
+        let preamp = powf(10.0, max(-12.0, min(12.0, preampDB)) / 20.0)
+        let bypassDSP = abs(preamp - 1.0) < 1e-4 && !nightModeDRC
+        if bypassDSP {
+            envelope *= 0.9
+            return
+        }
+
+        let attackCoeff = Float(1.0 - exp(-1.0 / max(1.0, sampleRate * 0.005)))
+        let releaseCoeff = Float(1.0 - exp(-1.0 / max(1.0, sampleRate * 0.090)))
+        let threshold: Float = 0.08 // ~ -22 dBFS
+        let ratioInv: Float = 0.25   // 4:1 compression above threshold
+        let makeupGain: Float = nightModeDRC ? 1.55 : 1.0
+
+        for i in 0..<frameCount {
+            var drcGain: Float = 1.0
+            if nightModeDRC {
+                var peak: Float = 0.0
+                for c in 0..<chCount {
+                    peak = max(peak, abs(channelBuffers[c][i]))
+                }
+                let coeff = (peak > envelope) ? attackCoeff : releaseCoeff
+                envelope += coeff * (peak - envelope)
+                if envelope > threshold {
+                    let target = threshold + (envelope - threshold) * ratioInv
+                    drcGain = min(1.0, target / max(1e-6, envelope))
+                }
+            }
+
+            let totalGain = preamp * drcGain * makeupGain
+            for c in 0..<chCount {
+                var sample = channelBuffers[c][i] * totalGain
+                let absS = abs(sample)
+                if absS > 0.85 {
+                    let sign: Float = sample >= 0 ? 1.0 : -1.0
+                    let excess = (absS - 0.85) / 0.15
+                    sample = sign * (0.85 + 0.15 * tanhf(excess))
+                }
+                channelBuffers[c][i] = sample
+            }
+        }
+    }
+
+    public func applyMixerState(_ state: AudioMixerState, targetGraphChannels: Int? = nil) {
+        controlQueue.sync {
+            mixerState = state
+            let clampedPreamp = max(-12.0, min(12.0, state.preampDB))
+            ff_atomic_i64_store_release(preampBitsPtr, Int64(bitPattern: UInt64(clampedPreamp.bitPattern)))
+            ff_atomic_i64_store_release(drcEnabledPtr, state.nightModeDRC ? 1 : 0)
+
+            var hasActiveEQ = false
+            for (idx, band) in eqNode.bands.enumerated() where idx < state.bandGains.count {
+                let g = max(-12.0, min(12.0, state.bandGains[idx]))
+                band.gain = g
+                if abs(g) >= 0.05 {
+                    hasActiveEQ = true
+                }
+            }
+            eqNode.bypass = !hasActiveEQ
+
+            let desiredChannels = max(2, min(ringBuffer.maxChannels, targetGraphChannels ?? graphChannels))
+            if desiredChannels != graphChannels {
+                graphChannels = desiredChannels
+                rebuildGraphWithChannelsOnControlQueue(channels: desiredChannels)
+            } else {
+                refreshLatencySnapshotOnControlQueue()
+            }
+        }
+    }
+
+    /// Resolves optimal graph channel count for stereo custom matrix vs spatial multichannel pass-through.
+    public func resolvedOutputChannelCount(for mode: AudioOutputChannelMode, sourceAudioChannels: Int) -> Int {
+        switch mode {
+        case .stereoMix:
+            return 2
+        case .spatialMultichannel:
+            guard sourceAudioChannels > 2 else { return 2 }
+            if sourceAudioChannels >= 8 && ringBuffer.maxChannels >= 8 {
+                return 8
+            }
+            return ringBuffer.maxChannels >= 6 ? 6 : 2
+        }
     }
 
     /// Rebinds the output node explicitly (nil tracks the macOS system default output device).
@@ -316,14 +446,18 @@ public final class AudioEngine: @unchecked Sendable {
         dispatchPrecondition(condition: .onQueue(controlQueue))
         let baseLatency = max(0.0, engine.outputNode.presentationLatency)
         let pitchLatency = timePitch.bypass ? 0.0 : max(0.0, timePitch.latency)
-        let totalLatency = baseLatency + pitchLatency
+        let eqLatency = eqNode.bypass ? 0.0 : max(0.0, eqNode.latency)
+        let totalLatency = baseLatency + pitchLatency + eqLatency
         let activeDevID = currentBoundOutputDeviceIDOnControlQueue()
-        let activeRate = engine.outputNode.outputFormat(forBus: 0).sampleRate
+        let outFormat = engine.outputNode.outputFormat(forBus: 0)
+        let activeRate = outFormat.sampleRate
+        let hwChannels = max(2, Int(outFormat.channelCount))
 
         stateLock.lock()
         cachedOutputLatencySeconds = totalLatency
         cachedOutputDeviceID = activeDevID
         cachedOutputSampleRate = activeRate
+        cachedOutputHardwareChannels = hwChannels
         cachedRate = rateValue
         cachedVolume = storedVolume
         cachedIsMuted = isMuted
@@ -445,45 +579,154 @@ public final class AudioEngine: @unchecked Sendable {
         refreshLatencySnapshotOnControlQueue()
     }
 
-    private func setupGraphOnControlQueue() {
+    private func rebuildGraphWithChannelsOnControlQueue(channels: Int) {
         dispatchPrecondition(condition: .onQueue(controlQueue))
-        guard let format = AVAudioFormat(
+        let wasRunning = isStarted
+        if engine.isRunning {
+            engine.stop()
+        }
+        if let oldNode = sourceNode {
+            engine.disconnectNodeOutput(oldNode)
+            engine.detach(oldNode)
+            sourceNode = nil
+        }
+        engine.disconnectNodeOutput(timePitch)
+        engine.disconnectNodeOutput(eqNode)
+        if engine.attachedNodes.contains(timePitch) { engine.detach(timePitch) }
+        if engine.attachedNodes.contains(eqNode) { engine.detach(eqNode) }
+        engine.reset()
+        setupGraphOnControlQueue(channels: channels)
+
+        if wasRunning {
+            do {
+                try engine.start()
+                applyMixerVolumeOnControlQueue()
+            } catch {
+                isStarted = false
+            }
+        }
+        refreshLatencySnapshotOnControlQueue()
+    }
+
+    private func audioFormat(forChannels channels: Int) -> AVAudioFormat? {
+        let tag: AudioChannelLayoutTag
+        switch channels {
+        case 8:
+            tag = kAudioChannelLayoutTag_MPEG_7_1_C
+        case 6:
+            tag = kAudioChannelLayoutTag_MPEG_5_1_A
+        default:
+            tag = kAudioChannelLayoutTag_Stereo
+        }
+        if channels > 2, let layout = AVAudioChannelLayout(layoutTag: tag) {
+            return AVAudioFormat(
+                commonFormat: .pcmFormatFloat32,
+                sampleRate: sampleRate,
+                interleaved: false,
+                channelLayout: layout
+            )
+        }
+        return AVAudioFormat(
             commonFormat: .pcmFormatFloat32,
             sampleRate: sampleRate,
             channels: 2,
             interleaved: false
-        ) else {
+        )
+    }
+
+    private func setupGraphOnControlQueue(channels: Int) {
+        dispatchPrecondition(condition: .onQueue(controlQueue))
+        guard let format = audioFormat(forChannels: channels) else {
             return
         }
 
+        let chCount = Int(format.channelCount)
         let ring = self.ringBuffer
         let playFlag = self.playingFlagPtr
+        let preampPtr = self.preampBitsPtr
+        let drcPtr = self.drcEnabledPtr
+        let envPtr = self.drcEnvelopePtr
+        let sr = self.sampleRate
 
         let node = AVAudioSourceNode(format: format) { _, _, frameCount, audioBufferList -> OSStatus in
             let abl = UnsafeMutableAudioBufferListPointer(audioBufferList)
-            guard abl.count >= 2,
-                  let leftPtr = abl[0].mData?.assumingMemoryBound(to: Float.self),
-                  let rightPtr = abl[1].mData?.assumingMemoryBound(to: Float.self) else {
-                return noErr
-            }
-
             let count = Int(frameCount)
-            if ff_atomic_i64_load_acquire(playFlag) == 0 {
-                leftPtr.initialize(repeating: 0, count: count)
-                rightPtr.initialize(repeating: 0, count: count)
+            guard count > 0, abl.count >= chCount, chCount <= 8 else {
                 return noErr
             }
 
-            _ = ring.readDeinterleavedStereo(left: leftPtr, right: rightPtr, frameCount: count)
-            return noErr
+            var p0: UnsafeMutablePointer<Float>?
+            var p1: UnsafeMutablePointer<Float>?
+            var p2: UnsafeMutablePointer<Float>?
+            var p3: UnsafeMutablePointer<Float>?
+            var p4: UnsafeMutablePointer<Float>?
+            var p5: UnsafeMutablePointer<Float>?
+            var p6: UnsafeMutablePointer<Float>?
+            var p7: UnsafeMutablePointer<Float>?
+            for c in 0..<chCount {
+                guard let ptr = abl[c].mData?.assumingMemoryBound(to: Float.self) else {
+                    return noErr
+                }
+                switch c {
+                case 0: p0 = ptr
+                case 1: p1 = ptr
+                case 2: p2 = ptr
+                case 3: p3 = ptr
+                case 4: p4 = ptr
+                case 5: p5 = ptr
+                case 6: p6 = ptr
+                case 7: p7 = ptr
+                default: break
+                }
+            }
+            guard let firstPtr = p0 else { return noErr }
+            var ptrs = (
+                p0 ?? firstPtr,
+                p1 ?? firstPtr,
+                p2 ?? firstPtr,
+                p3 ?? firstPtr,
+                p4 ?? firstPtr,
+                p5 ?? firstPtr,
+                p6 ?? firstPtr,
+                p7 ?? firstPtr
+            )
+            return withUnsafeMutablePointer(to: &ptrs) { tuplePtr -> OSStatus in
+                tuplePtr.withMemoryRebound(to: UnsafeMutablePointer<Float>.self, capacity: 8) { arrPtr in
+                    if ff_atomic_i64_load_acquire(playFlag) == 0 {
+                        for c in 0..<chCount {
+                            arrPtr[c].initialize(repeating: 0, count: count)
+                        }
+                        return noErr
+                    }
+
+                    let bufView = UnsafeBufferPointer(start: arrPtr, count: chCount)
+                    _ = ring.readDeinterleaved(into: bufView, frameCount: count)
+
+                    let preampRaw = UInt32(truncatingIfNeeded: ff_atomic_i64_load_acquire(preampPtr))
+                    let preampDB = Float(bitPattern: preampRaw)
+                    let drcEnabled = ff_atomic_i64_load_acquire(drcPtr) != 0
+                    Self.applyDRCAndSoftLimiter(
+                        channelBuffers: bufView,
+                        frameCount: count,
+                        preampDB: preampDB,
+                        nightModeDRC: drcEnabled,
+                        envelope: &envPtr.pointee,
+                        sampleRate: sr
+                    )
+                    return noErr
+                }
+            }
         }
 
         self.sourceNode = node
-        timePitch.bypass = true
+        timePitch.bypass = abs(rateValue - 1.0) < 0.001
+        timePitch.rate = Float(rateValue)
         engine.attach(node)
         engine.attach(timePitch)
+        engine.attach(eqNode)
         engine.connect(node, to: timePitch, format: format)
-        engine.connect(timePitch, to: engine.mainMixerNode, format: format)
+        engine.connect(timePitch, to: eqNode, format: format)
+        engine.connect(eqNode, to: engine.mainMixerNode, format: format)
         applyMixerVolumeOnControlQueue()
         engine.prepare()
     }

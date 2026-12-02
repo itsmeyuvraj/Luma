@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 public struct MediaHistoryEntry: Codable, Hashable, Sendable, Identifiable {
@@ -267,5 +268,35 @@ public final class PlaybackHistoryStore: @unchecked Sendable {
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         guard let encoded = try? JSONEncoder().encode(snapshot) else { return }
         try? encoded.write(to: storeURL, options: [.atomic])
+    }
+
+    // MARK: - Waveform & Silence Cache
+
+    private func waveformCacheURL(for mediaURL: URL) -> URL {
+        let digest = SHA256.hash(data: Data(keyForURL(mediaURL).utf8))
+        let hex = digest.map { String(format: "%02x", $0) }.joined()
+        return storeURL.deletingLastPathComponent()
+            .appendingPathComponent("waveforms", isDirectory: true)
+            .appendingPathComponent("\(hex).json")
+    }
+
+    public func loadCachedWaveform(for mediaURL: URL) -> AudioWaveformEnvelope? {
+        let url = waveformCacheURL(for: mediaURL)
+        guard let data = try? Data(contentsOf: url),
+              let envelope = try? JSONDecoder().decode(AudioWaveformEnvelope.self, from: data) else {
+            return nil
+        }
+        return envelope
+    }
+
+    public func saveCachedWaveform(_ envelope: AudioWaveformEnvelope, for mediaURL: URL) {
+        let target = waveformCacheURL(for: mediaURL)
+        ioQueue.async {
+            let dir = target.deletingLastPathComponent()
+            try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            if let data = try? JSONEncoder().encode(envelope) {
+                try? data.write(to: target, options: [.atomic])
+            }
+        }
     }
 }

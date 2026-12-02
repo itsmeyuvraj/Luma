@@ -33,6 +33,7 @@ public final class Demuxer: @unchecked Sendable {
     private var shouldStop = false
     private var isAtEOF = false
     private var loopFinishedSemaphore: DispatchSemaphore?
+    private let videoBytesAccumulatorPtr: UnsafeMutablePointer<FFAtomicInt64>
 
     public let videoPacketQueue: PacketQueue
     public let audioPacketQueue: PacketQueue
@@ -49,10 +50,21 @@ public final class Demuxer: @unchecked Sendable {
         self.videoPacketQueue = videoPacketQueue
         self.audioPacketQueue = audioPacketQueue
         self.subtitlePacketQueue = subtitlePacketQueue
+        self.videoBytesAccumulatorPtr = UnsafeMutablePointer<FFAtomicInt64>.allocate(capacity: 1)
+        ff_atomic_i64_init(videoBytesAccumulatorPtr, 0)
     }
 
     deinit {
         close()
+        videoBytesAccumulatorPtr.deallocate()
+    }
+
+    public func consumeRecentVideoBytes() -> Int64 {
+        let bytes = ff_atomic_i64_load_acquire(videoBytesAccumulatorPtr)
+        if bytes > 0 {
+            ff_atomic_i64_store_release(videoBytesAccumulatorPtr, 0)
+        }
+        return bytes
     }
 
     public func open(url: URL) throws -> MediaMetadata {
@@ -356,6 +368,11 @@ public final class Demuxer: @unchecked Sendable {
 
             let streamIdx = pkt.pointee.stream_index
             if streamIdx == vIdx {
+                let pktBytes = Int64(max(0, Int(pkt.pointee.size)))
+                if pktBytes > 0 {
+                    let prev = ff_atomic_i64_load_acquire(videoBytesAccumulatorPtr)
+                    ff_atomic_i64_store_release(videoBytesAccumulatorPtr, prev &+ pktBytes)
+                }
                 let box = AVPacketBox(movingFrom: pkt, epoch: vEpoch)
                 _ = videoPacketQueue.push(box)
             } else if streamIdx == aIdx {

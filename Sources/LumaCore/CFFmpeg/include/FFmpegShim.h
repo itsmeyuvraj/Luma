@@ -10,7 +10,9 @@
 #include <libavformat/avformat.h>
 #include <libavutil/avutil.h>
 #include <libavutil/channel_layout.h>
+#include <libavutil/dovi_meta.h>
 #include <libavutil/error.h>
+#include <libavutil/hdr_dynamic_metadata.h>
 #include <libavutil/imgutils.h>
 #include <libavutil/mastering_display_metadata.h>
 #include <libavutil/opt.h>
@@ -34,6 +36,27 @@ typedef struct FFColorMetadata {
     int has_content_light;
     unsigned int max_cll;
     unsigned int max_fall;
+
+    // Dolby Vision (Profile 5 / Profile 8.1) & HDR10+ dynamic metadata
+    int has_dovi;
+    uint8_t dovi_profile;
+    int dovi_has_poly;
+    int dovi_has_color;
+    float dovi_ycc_to_rgb[9];
+    float dovi_ycc_to_rgb_offset[3];
+    float dovi_rgb_to_lms[9];
+    float dovi_trim_slope;
+    float dovi_trim_offset;
+    float dovi_trim_power;
+    float dovi_target_max_nits;
+    float dovi_source_max_nits;
+    uint8_t dovi_num_pivots[3];
+    float dovi_pivots[3][9];
+    float dovi_poly_coef[3][8][3];
+
+    int has_hdr10_plus;
+    float hdr10_plus_max_nits;
+    float hdr10_plus_avg_nits;
 } FFColorMetadata;
 
 int ff_is_eagain(int err);
@@ -80,12 +103,25 @@ int ff_frame_is_videotoolbox(const AVFrame *frame);
 int ff_frame_is_key(const AVFrame *frame);
 CVPixelBufferRef _Nullable ff_frame_retain_cvpixelbuffer(const AVFrame *frame);
 void ff_extract_frame_color_metadata(const AVFrame *frame, FFColorMetadata *out_meta);
+int ff_stream_dovi_profile(const AVStream *stream);
 
 int ff_create_stereo_float_resampler(
     const AVCodecContext *dec_ctx,
     int out_sample_rate,
     SwrContext *_Nullable *_Nonnull out_swr
 );
+
+int ff_create_custom_float_resampler(
+    const AVCodecContext *dec_ctx,
+    int out_channels,
+    int out_sample_rate,
+    double center_mix_level,
+    double surround_mix_level,
+    double lfe_mix_level,
+    SwrContext *_Nullable *_Nonnull out_swr
+);
+
+void ff_set_non_subtitle_streams_discard(AVFormatContext *fmt, int target_sub_stream);
 
 int ff_create_mono_float_resampler(
     const AVCodecContext *dec_ctx,
@@ -143,6 +179,16 @@ typedef struct FFAtomicInt64 {
 void ff_atomic_i64_init(FFAtomicInt64 *a, int64_t initial);
 int64_t ff_atomic_i64_load_acquire(const FFAtomicInt64 *a);
 void ff_atomic_i64_store_release(FFAtomicInt64 *a, int64_t val);
+
+int ff_export_lossless_clip(
+    const char *input_path,
+    const char *output_path,
+    double start_seconds,
+    double end_seconds,
+    const FFAtomicInt64 *_Nullable cancel_flag,
+    char *err_buf,
+    size_t err_len
+);
 
 typedef struct FFAtomicUInt64 {
     _Atomic uint64_t value;

@@ -28,6 +28,12 @@
     <true/>
     <key>NSSpeechRecognitionUsageDescription</key>
     <string>Luma uses Apple on-device speech recognition to generate subtitles locally from your videos.</string>
+    <key>NSLocalNetworkUsageDescription</key>
+    <string>Luma uses the local network to synchronize Watch Together rooms with nearby Macs over Bonjour.</string>
+    <key>NSBonjourServices</key>
+    <array>
+        <string>_luma-sync._tcp</string>
+    </array>
     <key>NSSupportsAutomaticGraphicsSwitching</key>
     <true/>
     <key>CFBundleDocumentTypes</key>

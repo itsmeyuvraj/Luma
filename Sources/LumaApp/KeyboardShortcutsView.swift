@@ -38,7 +38,8 @@ enum LumaShortcutsCatalog {
                 ShortcutItem(title: "Double-Click Video Fullscreen", keys: ["2× Click"]),
                 ShortcutItem(title: "Picture in Picture", keys: ["⌥", "⌘", "P"]),
                 ShortcutItem(title: "Cycle Aspect Ratio", keys: ["R"]),
-                ShortcutItem(title: "Toggle Pipeline Stats", keys: ["I"])
+                ShortcutItem(title: "Toggle Pipeline Stats", keys: ["I"]),
+                ShortcutItem(title: "Real-Time GPU Color Scopes", keys: ["⌥", "I"])
             ]
         ),
         ShortcutSection(
@@ -50,7 +51,9 @@ enum LumaShortcutsCatalog {
                 ShortcutItem(title: "Cycle Audio Track", keys: ["A"]),
                 ShortcutItem(title: "Audio Sync Delay ±50ms", keys: ["B", "N"]),
                 ShortcutItem(title: "Cycle Subtitle Track", keys: ["S"]),
-                ShortcutItem(title: "Subtitle Timing ±0.1s", keys: ["G", "H"])
+                ShortcutItem(title: "Subtitle Timing ±0.1s", keys: ["G", "H"]),
+                ShortcutItem(title: "Search Subtitles & Chapters", keys: ["⌘", "F"]),
+                ShortcutItem(title: "Word Dictionary Lookup", keys: ["⌥", "Click"])
             ]
         ),
         ShortcutSection(
@@ -61,6 +64,8 @@ enum LumaShortcutsCatalog {
                 ShortcutItem(title: "Open Media (Quick Key)", keys: ["O"]),
                 ShortcutItem(title: "Toggle Playlist Drawer", keys: ["P"]),
                 ShortcutItem(title: "Save HDR/SDR Screenshot", keys: ["⌘", "S"]),
+                ShortcutItem(title: "Export A-B Loop Clip / GIF", keys: ["⇧", "⌘", "E"]),
+                ShortcutItem(title: "LAN Watch Together", keys: ["⌘", "⇧", "W"]),
                 ShortcutItem(title: "Keyboard Shortcuts", keys: ["⌘", "/"]),
                 ShortcutItem(title: "Quit Luma", keys: ["⌘", "Q"])
             ]

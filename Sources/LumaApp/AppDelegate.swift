@@ -282,6 +282,42 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         windowController?.presentAISubtitleGenerator()
     }
 
+    @objc private func openSecondarySubtitleMenuAction(_ sender: Any?) {
+        windowController?.openSecondaryExternalSubtitlePanel()
+    }
+
+    @objc private func toggleSubtitleSearchMenuAction(_ sender: Any?) {
+        windowController?.toggleSubtitleSearch()
+    }
+
+    @objc private func exportSelectionMenuAction(_ sender: Any?) {
+        windowController?.presentExportSelectionSheet()
+    }
+
+    @objc private func toggleColorScopesMenuAction(_ sender: Any?) {
+        windowController?.toggleColorScopes()
+    }
+
+    @objc private func toggleWatchPartyMenuAction(_ sender: Any?) {
+        windowController?.toggleWatchPartyPopover()
+    }
+
+    @objc private func toggleSkipSilencesMenuAction(_ sender: Any?) {
+        guard let session = windowController?.session else { return }
+        session.setSkipSilenceEnabled(!session.skipSilenceEnabled)
+    }
+
+    @objc private func toggleWaveformMenuAction(_ sender: Any?) {
+        windowController?.hudModel.showWaveform.toggle()
+    }
+
+    @objc private func toggleSpatialAudioMenuAction(_ sender: Any?) {
+        guard let session = windowController?.session else { return }
+        var state = session.audioMixerState
+        state.channelMode = (state.channelMode == .spatialMultichannel) ? .stereoMix : .spatialMultichannel
+        session.updateAudioMixerState(state)
+    }
+
     @objc private func subtitleDelayEarlierMenuAction(_ sender: Any?) {
         windowController?.adjustSubtitleDelayWithToast(-0.1)
     }
@@ -363,8 +399,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         fileMenu.addItem(makeSubmenuItem(title: "Open Recent", assignTo: &openRecentMenu))
         fileMenu.addItem(.separator())
         fileMenu.addItem(makeMenuItem(title: "Load Subtitle…", action: #selector(openSubtitleMenuAction(_:))))
+        fileMenu.addItem(makeMenuItem(title: "Load Secondary Subtitle…", action: #selector(openSecondarySubtitleMenuAction(_:))))
         fileMenu.addItem(.separator())
         fileMenu.addItem(makeMenuItem(title: "Save Screenshot", action: #selector(captureScreenshotMenuAction(_:)), key: "s", modifiers: [.command]))
+        fileMenu.addItem(makeMenuItem(title: "Export A-B Clip / GIF…", action: #selector(exportSelectionMenuAction(_:)), key: "e", modifiers: [.command, .shift]))
         fileMenuItem.submenu = fileMenu
 
         // Playback Menu
@@ -394,6 +432,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         playbackMenu.addItem(.separator())
         playbackMenu.addItem(makeMenuItem(title: "Toggle A-B Loop", action: #selector(toggleABLoopMenuAction(_:)), key: "l"))
         playbackMenu.addItem(makeMenuItem(title: "Clear A-B Loop", action: #selector(clearABLoopMenuAction(_:))))
+        playbackMenu.addItem(.separator())
+        playbackMenu.addItem(makeMenuItem(title: "LAN Watch Together…", action: #selector(toggleWatchPartyMenuAction(_:)), key: "w", modifiers: [.command, .shift]))
         playbackMenuItem.submenu = playbackMenu
 
         // Video Menu
@@ -403,6 +443,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         videoMenu.addItem(makeMenuItem(title: "Toggle Fullscreen", action: #selector(toggleFullscreenMenuAction(_:)), key: "f"))
         videoMenu.addItem(makeMenuItem(title: "Picture in Picture", action: #selector(togglePiPMenuAction(_:)), key: "p", modifiers: [.command, .option]))
         videoMenu.addItem(makeMenuItem(title: "Toggle Pipeline Stats", action: #selector(toggleStatsMenuAction(_:)), key: "i"))
+        videoMenu.addItem(makeMenuItem(title: "Real-Time GPU Color Scopes", action: #selector(toggleColorScopesMenuAction(_:)), key: "i", modifiers: [.option]))
         videoMenu.addItem(makeMenuItem(title: "Toggle Playlist Drawer", action: #selector(togglePlaylistMenuAction(_:)), key: "p"))
         videoMenu.addItem(.separator())
         videoMenu.addItem(makeMenuItem(title: "Cycle Aspect Ratio", action: #selector(cycleAspectRatioMenuAction(_:)), key: "r"))
@@ -424,6 +465,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         audioMenu.addItem(makeMenuItem(title: "Audio Delay -50 ms", action: #selector(audioDelayEarlierMenuAction(_:)), key: "b"))
         audioMenu.addItem(makeMenuItem(title: "Audio Delay +50 ms", action: #selector(audioDelayLaterMenuAction(_:)), key: "n"))
         audioMenu.addItem(makeMenuItem(title: "Reset Audio Delay (0 ms)", action: #selector(resetAudioDelayMenuAction(_:))))
+        audioMenu.addItem(.separator())
+        audioMenu.addItem(makeMenuItem(title: "Multichannel Spatial Output (5.1/7.1)", action: #selector(toggleSpatialAudioMenuAction(_:))))
+        audioMenu.addItem(makeMenuItem(title: "Skip Silences Automatically (2.0x)", action: #selector(toggleSkipSilencesMenuAction(_:))))
+        audioMenu.addItem(makeMenuItem(title: "Show Scrubber Audio Waveform", action: #selector(toggleWaveformMenuAction(_:))))
         audioMenuItem.submenu = audioMenu
 
         // Subtitles Menu
@@ -433,6 +478,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         subtitlesMenu.addItem(makeMenuItem(title: "Cycle Subtitle Track", action: #selector(cycleSubtitleTrackMenuAction(_:)), key: "s"))
         subtitlesMenu.addItem(makeSubmenuItem(title: "Subtitle Track", assignTo: &subtitleTrackMenu))
         subtitlesMenu.addItem(makeMenuItem(title: "Load Subtitle File…", action: #selector(openSubtitleMenuAction(_:))))
+        subtitlesMenu.addItem(makeMenuItem(title: "Load Secondary Subtitle File…", action: #selector(openSecondarySubtitleMenuAction(_:))))
+        subtitlesMenu.addItem(makeMenuItem(title: "Search Subtitles & Chapters…", action: #selector(toggleSubtitleSearchMenuAction(_:)), key: "f", modifiers: [.command]))
         subtitlesMenu.addItem(makeMenuItem(title: "Generate / Translate AI Subtitles…", action: #selector(openAISubtitleMenuAction(_:))))
         subtitlesMenu.addItem(.separator())
         subtitlesMenu.addItem(makeMenuItem(title: "Subtitle Timing -0.1 s", action: #selector(subtitleDelayEarlierMenuAction(_:)), key: "g"))
@@ -476,9 +523,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
         // Avoid triggering bare single-key playback shortcuts while typing in NSOpenPanel, another window, or an open sheet.
         if menuItem.keyEquivalentModifierMask.isEmpty, !menuItem.keyEquivalent.isEmpty {
+            let hud = windowController?.hudModel
             if NSApp.keyWindow !== windowController?.window ||
                windowController?.window?.attachedSheet != nil ||
-               (windowController?.hudModel.showAISubtitleSheet ?? false) ||
+               (hud?.showAISubtitleSheet ?? false) ||
+               (hud?.showSubtitleSearch ?? false) ||
+               (hud?.showExportSheet ?? false) ||
+               (hud?.showWatchPartyPopover ?? false) ||
                NSApp.keyWindow?.firstResponder is NSTextView {
                 return false
             }
@@ -491,6 +542,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
             return hasMedia
         case #selector(toggleMuteMenuAction(_:)):
             menuItem.title = (windowController?.session.isMuted ?? false) ? "Unmute" : "Mute"
+            return hasMedia
+        case #selector(toggleSpatialAudioMenuAction(_:)):
+            menuItem.state = (windowController?.session.audioMixerState.channelMode == .spatialMultichannel) ? .on : .off
+            return hasMedia
+        case #selector(toggleSkipSilencesMenuAction(_:)):
+            menuItem.state = (windowController?.session.skipSilenceEnabled ?? false) ? .on : .off
+            return hasMedia
+        case #selector(toggleWaveformMenuAction(_:)):
+            menuItem.state = (windowController?.hudModel.showWaveform ?? true) ? .on : .off
+            return true
+        case #selector(toggleColorScopesMenuAction(_:)):
+            menuItem.state = (windowController?.hudModel.showColorScopes ?? false) ? .on : .off
             return hasMedia
         case #selector(skipForwardMenuAction(_:)),
              #selector(skipBackwardMenuAction(_:)),
@@ -506,6 +569,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
              #selector(toggleABLoopMenuAction(_:)),
              #selector(clearABLoopMenuAction(_:)),
              #selector(captureScreenshotMenuAction(_:)),
+             #selector(exportSelectionMenuAction(_:)),
              #selector(togglePiPMenuAction(_:)),
              #selector(togglePlaylistMenuAction(_:)),
              #selector(cycleAspectRatioMenuAction(_:)),
@@ -518,10 +582,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
              #selector(audioDelayLaterMenuAction(_:)),
              #selector(resetAudioDelayMenuAction(_:)),
              #selector(cycleSubtitleTrackMenuAction(_:)),
+             #selector(openSecondarySubtitleMenuAction(_:)),
+             #selector(toggleSubtitleSearchMenuAction(_:)),
              #selector(openAISubtitleMenuAction(_:)),
              #selector(subtitleDelayEarlierMenuAction(_:)),
              #selector(subtitleDelayLaterMenuAction(_:)),
-             #selector(resetSubtitleDelayMenuAction(_:)):
+             #selector(resetSubtitleDelayMenuAction(_:)),
+             #selector(toggleWatchPartyMenuAction(_:)):
             return hasMedia
         case #selector(nextTrackMenuAction(_:)):
             return windowController?.playlist.hasNext ?? false

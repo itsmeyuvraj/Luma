@@ -27,36 +27,64 @@ public final class MediaSession: @unchecked Sendable {
     public private(set) var subtitleBackgroundStyle: SubtitleBackgroundStyle = .shadow
     public private(set) var subtitleDelay: TimeInterval = 0.0
     public private(set) var audioDelay: TimeInterval = 0.0
-    public private(set) var loopStart: TimeInterval?
-    public private(set) var loopEnd: TimeInterval?
+    public internal(set) var loopStart: TimeInterval?
+    public internal(set) var loopEnd: TimeInterval?
 
     public private(set) var selectedVideoTrackID: Int32 = -1
     public private(set) var selectedAudioTrackID: Int32 = -1
-    public private(set) var selectedSubtitleTrackID: Int32 = -1
-    public private(set) var externalSubtitleURL: URL?
+    public internal(set) var selectedSubtitleTrackID: Int32 = -1
+    public internal(set) var externalSubtitleURL: URL?
     public private(set) var externalSubtitleTracks: [ExternalSubtitleOption] = []
-    public private(set) var generatedSubtitleLabel: String?
-    public private(set) var aiSubtitleProgress: SubtitleAIProgress?
+    public internal(set) var generatedSubtitleLabel: String?
+    public internal(set) var aiSubtitleProgress: SubtitleAIProgress?
     public private(set) var aiSubtitleError: String?
     public private(set) var isLiveAIActive: Bool = false
 
-    public private(set) var activeSubtitleCue: SubtitleCue?
-    public private(set) var currentChapter: ChapterInfo?
-    public private(set) var stats: PlaybackStats = .empty
-    public private(set) var recentFiles: [MediaHistoryEntry] = []
+    public internal(set) var activeSubtitleCue: SubtitleCue?
+    public internal(set) var activeSecondarySubtitleCue: SubtitleCue?
+    public internal(set) var selectedSecondarySubtitleTrackID: Int32 = -1
+    public internal(set) var secondaryExternalSubtitleURL: URL?
+    public internal(set) var secondaryGeneratedLabel: String?
 
+    public internal(set) var videoEnhancements: VideoEnhancementSettings = .default
+    public internal(set) var autoCropRect: NormalizedCropRect = .full
+    public internal(set) var colorScopes: ColorScopeSnapshot = .empty
+    public internal(set) var audioMixerState: AudioMixerState = .default
+    public internal(set) var hardwareAudioChannels: Int = 2
+    public internal(set) var waveformEnvelope: AudioWaveformEnvelope = .empty
+    public internal(set) var skipSilenceEnabled: Bool = false
+    public internal(set) var skipIntroTarget: TimeInterval?
+    public internal(set) var skipIntroLabel: String?
+    public internal(set) var clipExportProgress: Double?
+    public internal(set) var clipExportError: String?
+    public internal(set) var lastExportedClipURL: URL?
+
+    public internal(set) var currentChapter: ChapterInfo?
+    public internal(set) var stats: PlaybackStats = .empty
+    public internal(set) var recentFiles: [MediaHistoryEntry] = []
+
+    public let watchParty = WatchPartyService()
     public let historyStore: PlaybackHistoryStore
-    private let demuxer = Demuxer()
-    private let audioRingBuffer = SPSCAudioRingBuffer(capacityFrames: 65_536, channels: 2, sampleRate: 48_000)
-    private let videoDecoder: VideoDecoder
-    private let audioDecoder: AudioDecoder
-    private let audioEngine: AudioEngine
-    private let subtitleEngine: SubtitleEngine
-    private let thumbnailGenerator = ThumbnailGenerator()
-    private let clock = SyncClock()
-    private var aiTask: Task<Void, Never>?
+    internal let demuxer = Demuxer()
+    internal let audioRingBuffer = SPSCAudioRingBuffer(capacityFrames: 65_536, channels: 2, maxChannels: 8, sampleRate: 48_000)
+    internal let videoDecoder: VideoDecoder
+    internal let audioDecoder: AudioDecoder
+    internal let audioEngine: AudioEngine
+    internal let subtitleEngine: SubtitleEngine
+    internal let thumbnailGenerator = ThumbnailGenerator()
+    internal let clock = SyncClock()
+    internal let blackBarTracker = BlackBarCropTracker()
+    internal var aiTask: Task<Void, Never>?
+    internal var waveformTask: Task<Void, Never>?
+    internal var exportTask: Task<Void, Never>?
+    @ObservationIgnored internal var indexedSubtitleCues: [Int32: [SubtitleCue]] = [:]
+    @ObservationIgnored internal var bitrateSamplesMbps: [Double] = []
+    @ObservationIgnored internal var lastBitrateSampleTime: CFTimeInterval = CACurrentMediaTime()
+    @ObservationIgnored internal var currentBitrateMbps: Double = 0
+    @ObservationIgnored internal var baseUserRate: Double = 1.0
+    @ObservationIgnored internal var isTemporarilyRampingSilence: Bool = false
 
-    @ObservationIgnored private let liveAILock = NSLock()
+    @ObservationIgnored internal let liveAILock = NSLock()
     @ObservationIgnored private var liveAISourceLocale: String?
     @ObservationIgnored private var liveAITargetLanguage: String?
     @ObservationIgnored private var liveAISaveSRT: Bool = true
@@ -64,12 +92,12 @@ public final class MediaSession: @unchecked Sendable {
     @ObservationIgnored private var liveStreamLatestPTS: TimeInterval = 0
     @ObservationIgnored private var liveStreamGeneration: UInt64 = 0
 
-    @ObservationIgnored private let lifecycleLock = NSLock()
-    @ObservationIgnored private let timerLock = NSLock()
-    @ObservationIgnored private let sleepAssertionLock = NSLock()
-    @ObservationIgnored private let frameStateLock = NSLock()
-    @ObservationIgnored private let screenshotLock = NSLock()
-    @ObservationIgnored private var screenshotRenderer: MetalVideoRenderer?
+    @ObservationIgnored internal let lifecycleLock = NSLock()
+    @ObservationIgnored internal let timerLock = NSLock()
+    @ObservationIgnored internal let sleepAssertionLock = NSLock()
+    @ObservationIgnored internal let frameStateLock = NSLock()
+    @ObservationIgnored internal let screenshotLock = NSLock()
+    @ObservationIgnored internal var screenshotRenderer: MetalVideoRenderer?
     @ObservationIgnored private var openGeneration: UInt64 = 0
     @ObservationIgnored private var activeAudioEpoch: UInt64 = 0
     @ObservationIgnored private var hasAudioStream = false
@@ -77,8 +105,8 @@ public final class MediaSession: @unchecked Sendable {
     @ObservationIgnored private var engineIsPlaying = false
     @ObservationIgnored private var engineDuration: TimeInterval = 0
     @ObservationIgnored private var engineAudioDelay: TimeInterval = 0
-    @ObservationIgnored private var engineLoopStart: TimeInterval?
-    @ObservationIgnored private var engineLoopEnd: TimeInterval?
+    @ObservationIgnored internal var engineLoopStart: TimeInterval?
+    @ObservationIgnored internal var engineLoopEnd: TimeInterval?
     @ObservationIgnored private var lastPresentedFrame: DecodedVideoFrame?
     @ObservationIgnored private var currentVideoCodecName: String = "-"
     @ObservationIgnored private var currentAudioCodecName: String = "-"
@@ -126,6 +154,13 @@ public final class MediaSession: @unchecked Sendable {
         self.audioEngine = AudioEngine(ringBuffer: audioRingBuffer, sampleRate: 48_000)
         self.audioEngine.setVolume(initialVolume)
         self.audioEngine.setMuted(initialMuted)
+        self.hardwareAudioChannels = audioEngine.hardwareOutputChannelCount
+        if let mixerData = UserDefaults.standard.data(forKey: "luma.audioMixerState"),
+           let savedMixer = try? JSONDecoder().decode(AudioMixerState.self, from: mixerData) {
+            self.audioMixerState = savedMixer
+            self.audioEngine.applyMixerState(savedMixer)
+        }
+        self.skipSilenceEnabled = UserDefaults.standard.bool(forKey: "luma.skipSilenceEnabled")
         self.subtitleEngine = SubtitleEngine(packetQueue: demuxer.subtitlePacketQueue)
 
         videoDecoder.onPostSeekFrameReady = { [weak self] frame in
@@ -133,6 +168,8 @@ public final class MediaSession: @unchecked Sendable {
             self.setLastPresentedFrame(frame)
             self.onFrameNeedsImmediateDisplay?(frame)
         }
+
+        configureWatchPartyHooks()
     }
 
     deinit {
@@ -226,10 +263,18 @@ public final class MediaSession: @unchecked Sendable {
             }
 
             if aIdx >= 0, let aStream = demuxer.streamPointer(at: aIdx) {
-                try audioDecoder.configure(stream: aStream, epoch: aEpoch)
+                audioTrackInfo = meta.audioTracks.first(where: { $0.id == aIdx })
+                let srcCh = audioTrackInfo?.channels ?? 2
+                let outCh = audioEngine.resolvedOutputChannelCount(for: audioMixerState.channelMode, sourceAudioChannels: srcCh)
+                audioEngine.applyMixerState(audioMixerState, targetGraphChannels: outCh)
+                try audioDecoder.configure(
+                    stream: aStream,
+                    epoch: aEpoch,
+                    outputChannels: outCh,
+                    downmixSettings: audioMixerState.downmix
+                )
                 setActiveAudioEpoch(aEpoch)
                 hasAudio = true
-                audioTrackInfo = meta.audioTracks.first(where: { $0.id == aIdx })
             } else {
                 setActiveAudioEpoch(0)
             }
@@ -330,6 +375,9 @@ public final class MediaSession: @unchecked Sendable {
             }
 
             scheduleAsyncExternalSubtitleDiscovery(for: url, generation: currentOpenGen)
+            if hasAudio {
+                scheduleBackgroundWaveformScan(for: url, audioStreamIndex: aIdx, generation: currentOpenGen)
+            }
         } catch {
             teardownPipeline(updatePublishedState: false, persistProgress: false)
             let errMessage = error.localizedDescription
@@ -354,6 +402,16 @@ public final class MediaSession: @unchecked Sendable {
         expectedGeneration: UInt64? = nil
     ) {
         cancelAISubtitles(updatePublishedState: updatePublishedState, expectedGeneration: expectedGeneration)
+        waveformTask?.cancel()
+        waveformTask = nil
+        exportTask?.cancel()
+        exportTask = nil
+        blackBarTracker.reset()
+        indexedSubtitleCues.removeAll()
+        if isTemporarilyRampingSilence {
+            isTemporarilyRampingSilence = false
+            applyEffectivePlaybackRate(baseUserRate)
+        }
         if persistProgress {
             persistPlaybackProgress()
         }
@@ -370,6 +428,7 @@ public final class MediaSession: @unchecked Sendable {
         audioDecoder.finishStop()
         subtitleEngine.finishStopEmbeddedDecoder()
         subtitleEngine.clearExternal()
+        subtitleEngine.clearSecondary()
         thumbnailGenerator.close()
         demuxer.finishClose()
         audioRingBuffer.reset(initialPTS: 0, epoch: 0)
@@ -402,6 +461,20 @@ public final class MediaSession: @unchecked Sendable {
     private func resetTransientPublishedState() {
         metadata = nil
         activeSubtitleCue = nil
+        activeSecondarySubtitleCue = nil
+        selectedSecondarySubtitleTrackID = -1
+        secondaryExternalSubtitleURL = nil
+        secondaryGeneratedLabel = nil
+        autoCropRect = .full
+        colorScopes = .empty
+        waveformEnvelope = .empty
+        skipIntroTarget = nil
+        skipIntroLabel = nil
+        clipExportProgress = nil
+        clipExportError = nil
+        lastExportedClipURL = nil
+        bitrateSamplesMbps = []
+        currentBitrateMbps = 0
         currentChapter = nil
         subtitleDelay = 0.0
         audioDelay = 0.0
@@ -444,6 +517,8 @@ public final class MediaSession: @unchecked Sendable {
         clock.setPaused(false)
         if getStreamPresence().hasAudio { audioEngine.start() }
         updateSleepAssertion(preventSleep: true)
+        let pts = clock.currentMediaTime()
+        watchParty.broadcastHostPlayPause(isPlaying: true, currentPTS: pts, rate: baseUserRate)
         updateUI { self.state = .playing }
     }
 
@@ -454,6 +529,8 @@ public final class MediaSession: @unchecked Sendable {
         audioEngine.pause()
         updateSleepAssertion(preventSleep: false)
         persistPlaybackProgress()
+        let pts = clock.currentMediaTime()
+        watchParty.broadcastHostPlayPause(isPlaying: false, currentPTS: pts, rate: baseUserRate)
         let updatedRecents = historyStore.recentEntries()
         updateUI {
             self.recentFiles = updatedRecents
@@ -480,6 +557,7 @@ public final class MediaSession: @unchecked Sendable {
         performSeek(to: clamped, tolerance: 0.04)
 
         handleSeekForLiveAI(targetPTS: clamped)
+        watchParty.broadcastHostSeek(targetPTS: clamped, isPlaying: !isCurrentlyPaused, rate: baseUserRate)
 
         updateUI {
             self.currentTime = clamped
@@ -592,6 +670,8 @@ public final class MediaSession: @unchecked Sendable {
     public func captureScreenshot(to directoryURL: URL? = nil, renderer: MetalVideoRenderer? = nil) -> URL? {
         guard let frame = getLastPresentedFrame() else { return nil }
         let cue = currentSubtitleCueForRender()
+        let secCue = currentSecondarySubtitleCueForRender()
+        let crop = videoEnhancements.autoCropBlackBars ? autoCropRect : .full
         screenshotLock.lock()
         if renderer == nil && screenshotRenderer == nil {
             screenshotRenderer = MetalVideoRenderer()
@@ -603,11 +683,14 @@ public final class MediaSession: @unchecked Sendable {
         let pngData = activeRenderer.renderToPNGData(
             frame: frame,
             subtitleCue: cue,
+            secondarySubtitleCue: secCue,
             edrHeadroom: currentEDRHeadroom,
             scalingMode: scalingMode,
             subtitleScale: subtitleScale,
             subtitleFontStyle: subtitleFontStyle,
-            subtitleBackgroundStyle: subtitleBackgroundStyle
+            subtitleBackgroundStyle: subtitleBackgroundStyle,
+            enhancements: videoEnhancements,
+            cropRect: crop
         )
         screenshotLock.unlock()
         guard let pngData else {
@@ -647,6 +730,14 @@ public final class MediaSession: @unchecked Sendable {
 
     public func setRate(_ newRate: Double) {
         let clamped = max(0.25, min(4.0, newRate))
+        baseUserRate = clamped
+        isTemporarilyRampingSilence = false
+        applyEffectivePlaybackRate(clamped)
+        watchParty.broadcastHostPlayPause(isPlaying: state == .playing, currentPTS: clock.currentMediaTime(), rate: clamped)
+    }
+
+    internal func applyEffectivePlaybackRate(_ rate: Double) {
+        let clamped = max(0.25, min(4.0, rate))
         clock.setRate(clamped)
         audioEngine.setRate(clamped)
         updateUI { self.playbackRate = clamped }
@@ -676,12 +767,23 @@ public final class MediaSession: @unchecked Sendable {
         audioDecoder.stop()
         let newEpoch = demuxer.selectStream(kind: .audio, streamIndex: streamID)
         if let stream = demuxer.streamPointer(at: streamID) {
-            try? audioDecoder.configure(stream: stream, epoch: newEpoch)
+            let outCh = audioEngine.resolvedOutputChannelCount(for: audioMixerState.channelMode, sourceAudioChannels: track.channels)
+            audioEngine.applyMixerState(audioMixerState, targetGraphChannels: outCh)
+            try? audioDecoder.configure(
+                stream: stream,
+                epoch: newEpoch,
+                outputChannels: outCh,
+                downmixSettings: audioMixerState.downmix
+            )
             setActiveAudioEpoch(newEpoch)
             audioDecoder.start()
             performSeek(to: targetTime, tolerance: 0.04)
             if wasPlaying {
                 audioEngine.start()
+            }
+            if let mediaURL = metadata?.url {
+                let gen = bumpOpenGenerationForAuxiliaryTask()
+                scheduleBackgroundWaveformScan(for: mediaURL, audioStreamIndex: streamID, generation: gen)
             }
             frameStateLock.lock()
             currentAudioCodecName = track.codecName.uppercased()
@@ -1201,6 +1303,7 @@ public final class MediaSession: @unchecked Sendable {
         to targetLanguageID: String,
         sourceLanguageID: String? = nil,
         saveSRT: Bool = true,
+        bilingualMode: Bool = false,
         onCompleted: (@Sendable (Result<String, Error>) -> Void)? = nil
     ) {
         cancelAISubtitles()
@@ -1210,6 +1313,7 @@ public final class MediaSession: @unchecked Sendable {
                 to: targetLanguageID,
                 sourceLanguageID: sourceLanguageID,
                 saveSRT: saveSRT,
+                bilingualMode: bilingualMode,
                 translationSession: nil,
                 onCompleted: onCompleted
             )
@@ -1221,6 +1325,7 @@ public final class MediaSession: @unchecked Sendable {
         to targetLanguageID: String,
         sourceLanguageID: String? = nil,
         saveSRT: Bool = true,
+        bilingualMode: Bool = false,
         translationSession: AnyObject? = nil,
         onCompleted: (@Sendable (Result<String, Error>) -> Void)? = nil
     ) async {
@@ -1267,19 +1372,36 @@ public final class MediaSession: @unchecked Sendable {
                 }
             }
 
-            engine.setGeneratedCues(translated)
-            let savedURL = saveSRT
-                ? SubtitleAIService.saveSRT(cues: translated, nextTo: mediaURL, languageCode: targetLanguageID)
-                : nil
-            let labelText = "Translated (\(Locale.current.localizedString(forIdentifier: targetLanguageID) ?? targetLanguageID))"
+            let targetLocaleName = Locale.current.localizedString(forIdentifier: targetLanguageID) ?? targetLanguageID
+            if bilingualMode {
+                engine.setSecondaryCues(translated)
+                let savedURL = saveSRT
+                    ? SubtitleAIService.saveBilingualSRT(primary: sourceCues, secondary: translated, nextTo: mediaURL, languageCode: targetLanguageID)
+                    : nil
+                let labelText = "Bilingual (+\(targetLocaleName))"
+                updateUI {
+                    self.selectedSecondarySubtitleTrackID = -1
+                    self.secondaryExternalSubtitleURL = savedURL
+                    self.secondaryGeneratedLabel = labelText
+                    self.aiSubtitleProgress = nil
+                    self.refreshDiscoveredExternalSubtitles(for: mediaURL)
+                    onCompleted?(.success(labelText))
+                }
+            } else {
+                engine.setGeneratedCues(translated)
+                let savedURL = saveSRT
+                    ? SubtitleAIService.saveSRT(cues: translated, nextTo: mediaURL, languageCode: targetLanguageID)
+                    : nil
+                let labelText = "Translated (\(targetLocaleName))"
 
-            updateUI {
-                self.selectedSubtitleTrackID = -1
-                self.externalSubtitleURL = savedURL
-                self.generatedSubtitleLabel = labelText
-                self.aiSubtitleProgress = nil
-                self.refreshDiscoveredExternalSubtitles(for: mediaURL)
-                onCompleted?(.success(labelText))
+                updateUI {
+                    self.selectedSubtitleTrackID = -1
+                    self.externalSubtitleURL = savedURL
+                    self.generatedSubtitleLabel = labelText
+                    self.aiSubtitleProgress = nil
+                    self.refreshDiscoveredExternalSubtitles(for: mediaURL)
+                    onCompleted?(.success(labelText))
+                }
             }
         } catch is CancellationError {
             updateUI {
@@ -1508,12 +1630,23 @@ public final class MediaSession: @unchecked Sendable {
             }
         }
 
+        if videoEnhancements.autoCropBlackBars, let activeFrame = frameToShow {
+            let crop = blackBarTracker.updateIfNeeded(frame: activeFrame)
+            if crop != autoCropRect {
+                updateUI { self.autoCropRect = crop }
+            }
+        }
         return frameToShow
     }
 
     public func currentSubtitleCueForRender() -> SubtitleCue? {
         let t = clock.currentMediaTime()
         return subtitleEngine.activeCue(at: t, delay: subtitleDelay)
+    }
+
+    public func currentSecondarySubtitleCueForRender() -> SubtitleCue? {
+        let t = clock.currentMediaTime()
+        return subtitleEngine.activeSecondaryCue(at: t, delay: subtitleDelay)
     }
 
     private func startUITimer(expectedGeneration: UInt64? = nil) {
@@ -1623,8 +1756,23 @@ public final class MediaSession: @unchecked Sendable {
             }
         }
 
+        let nowHost = CACurrentMediaTime()
         let nowPTS = clock.currentMediaTime()
         let cue = subtitleEngine.activeCue(at: nowPTS, delay: subtitleDelay)
+        let secondaryCue = subtitleEngine.activeSecondaryCue(at: nowPTS, delay: subtitleDelay)
+
+        let bitrateElapsed = max(0.05, nowHost - lastBitrateSampleTime)
+        if bitrateElapsed >= 0.35 {
+            let bytes = demuxer.consumeRecentVideoBytes()
+            let mbps = (Double(bytes) * 8.0 / 1_000_000.0) / bitrateElapsed
+            currentBitrateMbps = mbps
+            bitrateSamplesMbps.append(mbps)
+            if bitrateSamplesMbps.count > 36 {
+                bitrateSamplesMbps.removeFirst(bitrateSamplesMbps.count - 36)
+            }
+            lastBitrateSampleTime = nowHost
+        }
+
         frameStateLock.lock()
         let frame = lastPresentedFrame
         let videoCodec = currentVideoCodecName
@@ -1636,6 +1784,11 @@ public final class MediaSession: @unchecked Sendable {
         let syncOffsetMs = lastAVSyncOffsetMs
         frameStateLock.unlock()
 
+        let doviBadge = frame?.colorInfo.dovi.flatMap { d -> String? in
+            if d.profile > 0 { return "DoVi P\(d.profile)" }
+            if d.hasHDR10Plus { return "HDR10+" }
+            return nil
+        }
         let chapterNow = metadata.flatMap { chapter(at: nowPTS, in: $0.chapters) }
         let newStats = PlaybackStats(
             videoCodec: videoCodec,
@@ -1650,7 +1803,10 @@ public final class MediaSession: @unchecked Sendable {
             colorDescription: frame?.colorInfo.summaryLabel ?? "BT.709 / SDR",
             isHDR: frame?.colorInfo.isHDR ?? false,
             edrHeadroom: edrHeadroom,
-            avSyncOffsetMs: syncOffsetMs
+            avSyncOffsetMs: syncOffsetMs,
+            doviProfileLabel: doviBadge,
+            bitrateMbps: currentBitrateMbps,
+            bitrateHistoryMbps: bitrateSamplesMbps
         )
 
         let clampedTime = duration > 0 ? min(duration, nowPTS) : nowPTS
@@ -1660,6 +1816,9 @@ public final class MediaSession: @unchecked Sendable {
         if activeSubtitleCue != cue {
             activeSubtitleCue = cue
         }
+        if activeSecondarySubtitleCue != secondaryCue {
+            activeSecondarySubtitleCue = secondaryCue
+        }
         if currentChapter != chapterNow {
             currentChapter = chapterNow
         }
@@ -1667,14 +1826,15 @@ public final class MediaSession: @unchecked Sendable {
             stats = newStats
         }
 
-        let nowHost = CACurrentMediaTime()
+        evaluateSmartSilenceAndIntro(at: nowPTS)
+
         if state == .playing, (nowHost - lastHistorySaveTime) >= 5.0 {
             lastHistorySaveTime = nowHost
             persistPlaybackProgress()
         }
     }
 
-    private func performSeek(to targetSeconds: TimeInterval, tolerance: TimeInterval) {
+    internal func performSeek(to targetSeconds: TimeInterval, tolerance: TimeInterval) {
         _ = demuxer.requestSeek(to: targetSeconds) { [weak self] committedTarget, newEpoch in
             guard let self else { return }
             self.setActiveAudioEpoch(newEpoch)
@@ -1693,7 +1853,14 @@ public final class MediaSession: @unchecked Sendable {
         return gen
     }
 
-    private func isCurrentOpenGeneration(_ gen: UInt64) -> Bool {
+    internal func bumpOpenGenerationForAuxiliaryTask() -> UInt64 {
+        frameStateLock.lock()
+        let gen = openGeneration
+        frameStateLock.unlock()
+        return gen
+    }
+
+    internal func isCurrentOpenGeneration(_ gen: UInt64) -> Bool {
         frameStateLock.lock()
         let matches = (openGeneration == gen)
         frameStateLock.unlock()
@@ -1785,7 +1952,7 @@ public final class MediaSession: @unchecked Sendable {
         }
     }
 
-    private func refreshDiscoveredExternalSubtitles(for videoURL: URL) {
+    internal func refreshDiscoveredExternalSubtitles(for videoURL: URL) {
         externalSubtitleTracks = discoverExternalSubtitles(for: videoURL)
     }
 
@@ -1801,7 +1968,7 @@ public final class MediaSession: @unchecked Sendable {
 
         var options: [ExternalSubtitleOption] = []
         var seenPaths = Set<String>()
-        let subExts: Set<String> = ["srt", "vtt"]
+        let subExts: Set<String> = ["srt", "vtt", "ass", "ssa"]
 
         for folder in searchDirs {
             let files = (try? FileManager.default.contentsOfDirectory(
@@ -1844,13 +2011,13 @@ public final class MediaSession: @unchecked Sendable {
         frameStateLock.unlock()
     }
 
-    private func getLastPresentedFrame() -> DecodedVideoFrame? {
+    internal func getLastPresentedFrame() -> DecodedVideoFrame? {
         frameStateLock.lock()
         defer { frameStateLock.unlock() }
         return lastPresentedFrame
     }
 
-    private func setLastPresentedFrame(_ frame: DecodedVideoFrame?) {
+    internal func setLastPresentedFrame(_ frame: DecodedVideoFrame?) {
         frameStateLock.lock()
         lastPresentedFrame = frame
         frameStateLock.unlock()
@@ -1880,7 +2047,7 @@ public final class MediaSession: @unchecked Sendable {
         }
     }
 
-    private func updateUI(_ block: @escaping @Sendable () -> Void) {
+    internal func updateUI(_ block: @escaping @Sendable () -> Void) {
         let wrapped: @Sendable () -> Void = { [weak self] in
             let previousState = self?.state
             block()

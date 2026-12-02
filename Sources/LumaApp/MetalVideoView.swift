@@ -1,6 +1,8 @@
 import AppKit
+import CoreServices
 import LumaCore
 import QuartzCore
+import SwiftUI
 
 private struct UncheckedDisplayLinkUpdate: @unchecked Sendable {
     let update: CAMetalDisplayLink.Update
@@ -12,8 +14,12 @@ public final class MetalPlayerNSView: NSView, CAMetalDisplayLinkDelegate {
     private let renderer: MetalVideoRenderer?
     private var displayLink: CAMetalDisplayLink?
     private let onFileDropped: (URL) -> Void
+    public var shouldCaptureScopes: (() -> Bool)?
+    public var onPauseForWordLookup: (() -> Void)?
 
     private var pausedRedrawBudget: Int = 3
+    private var lastPrimarySubNormalizedRect: CGRect?
+    private var lookupPopover: NSPopover?
 
     public init(session: MediaSession, onFileDropped: @escaping (URL) -> Void) {
         self.session = session
@@ -134,9 +140,28 @@ public final class MetalPlayerNSView: NSView, CAMetalDisplayLinkDelegate {
 
         let frame = session.frameForPresentation(atHostTime: update.targetPresentationTimestamp)
         let cue = session.currentSubtitleCueForRender()
+        let secondaryCue = session.currentSecondarySubtitleCueForRender()
+        let enh = session.videoEnhancements
+        let crop = enh.autoCropBlackBars ? session.autoCropRect : .full
+        let captureScopes = shouldCaptureScopes?() ?? false
+        let weakSession = session
+        let scopeHandler: (@Sendable (ColorScopeSnapshot) -> Void)?
+        if captureScopes {
+            scopeHandler = { @Sendable [weak weakSession] (snap: ColorScopeSnapshot) in
+                weakSession?.publishColorScopes(snap)
+            }
+        } else {
+            scopeHandler = nil
+        }
+        let rectHandler: @Sendable (CGRect?) -> Void = { [weak self] (rect: CGRect?) in
+            Task { @MainActor [weak self] in
+                self?.lastPrimarySubNormalizedRect = rect
+            }
+        }
         renderer.render(
             frame: frame,
             subtitleCue: cue,
+            secondarySubtitleCue: secondaryCue,
             into: update.drawable,
             drawableSize: metalLayer.drawableSize,
             edrHeadroom: headroom,
@@ -144,7 +169,12 @@ public final class MetalPlayerNSView: NSView, CAMetalDisplayLinkDelegate {
             aspectRatioMode: session.aspectRatioMode,
             subtitleScale: session.subtitleScale,
             subtitleFontStyle: session.subtitleFontStyle,
-            subtitleBackgroundStyle: session.subtitleBackgroundStyle
+            subtitleBackgroundStyle: session.subtitleBackgroundStyle,
+            enhancements: enh,
+            cropRect: crop,
+            captureScopes: captureScopes,
+            onScopeSnapshot: scopeHandler,
+            onPrimarySubtitleNormalizedRect: rectHandler
         )
 
         if session.state != .playing && session.state != .loading {
@@ -155,6 +185,63 @@ public final class MetalPlayerNSView: NSView, CAMetalDisplayLinkDelegate {
                 displayLink?.isPaused = true
             }
         }
+    }
+
+    // MARK: - Subtitle Word Lookup (Option+Click or Direct Subtitle Word Click)
+
+    public func handleSubtitleWordLookup(atWindowPoint windowPoint: NSPoint) -> Bool {
+        guard let subRect = lastPrimarySubNormalizedRect,
+              bounds.width > 0, bounds.height > 0,
+              let metalLayer = self.layer as? CAMetalLayer else {
+            return false
+        }
+
+        let local = convert(windowPoint, from: nil)
+        let u = local.x / bounds.width
+        let v = 1.0 - (local.y / bounds.height)
+        guard subRect.insetBy(dx: -0.02, dy: -0.015).contains(CGPoint(x: u, y: v)) else {
+            return false
+        }
+
+        let tokens = session.wordTokensForActiveSubtitle(targetDrawableWidth: metalLayer.drawableSize.width)
+        guard !tokens.isEmpty else { return false }
+
+        let subU = Float((u - subRect.minX) / max(1e-4, subRect.width))
+        let subV = Float((v - subRect.minY) / max(1e-4, subRect.height))
+
+        let hitToken = tokens.first(where: { tok in
+            subU >= tok.normalizedX - 0.03 &&
+            subU <= tok.normalizedX + tok.normalizedWidth + 0.03 &&
+            subV >= tok.normalizedY - 0.08 &&
+            subV <= tok.normalizedY + tok.normalizedHeight + 0.08
+        }) ?? tokens.min(by: { a, b in
+            let distA = hypot(a.normalizedX + a.normalizedWidth * 0.5 - subU, a.normalizedY + a.normalizedHeight * 0.5 - subV)
+            let distB = hypot(b.normalizedX + b.normalizedWidth * 0.5 - subU, b.normalizedY + b.normalizedHeight * 0.5 - subV)
+            return distA < distB
+        })
+
+        guard let word = hitToken?.word, !word.isEmpty else { return false }
+        onPauseForWordLookup?()
+        presentDictionaryPopover(for: word, atLocalPoint: local)
+        return true
+    }
+
+    private func presentDictionaryPopover(for word: String, atLocalPoint point: NSPoint) {
+        lookupPopover?.close()
+        let cfWord = word as CFString
+        let range = CFRange(location: 0, length: (word as NSString).length)
+        let rawDefinition = DCSCopyTextDefinition(nil, cfWord, range)?.takeRetainedValue() as String?
+
+        let content = SubtitleWordLookupPopoverView(
+            word: word,
+            definition: rawDefinition ?? "No local macOS Dictionary entry found for \"\(word)\"."
+        )
+        let popover = NSPopover()
+        popover.behavior = .transient
+        popover.contentViewController = NSHostingController(rootView: content)
+        let anchorRect = NSRect(x: point.x - 4, y: point.y - 4, width: 8, height: 8)
+        popover.show(relativeTo: anchorRect, of: self, preferredEdge: .maxY)
+        lookupPopover = popover
     }
 
     // MARK: - Drag and Drop
@@ -176,5 +263,32 @@ public final class MetalPlayerNSView: NSView, CAMetalDisplayLinkDelegate {
             return nil
         }
         return items.first
+    }
+}
+
+private struct SubtitleWordLookupPopoverView: View {
+    let word: String
+    let definition: String
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Image(systemName: "character.book.closed.fill")
+                    .foregroundStyle(.orange)
+                Text(word)
+                    .font(.system(size: 14, weight: .bold))
+            }
+            Divider()
+            ScrollView {
+                Text(definition)
+                    .font(.system(size: 12))
+                    .foregroundStyle(.primary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .textSelection(.enabled)
+            }
+            .frame(maxHeight: 170)
+        }
+        .padding(12)
+        .frame(width: 300)
     }
 }

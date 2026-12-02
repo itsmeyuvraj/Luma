@@ -8,16 +8,32 @@ struct VideoRenderUniforms {
     int colorMatrix;          // 0 = BT.709, 1 = BT.601, 2 = BT.2020
     int transfer;             // 0 = SDR, 1 = PQ (ST.2084), 2 = HLG
     int isWideGamutBT2020;    // 0 = BT.709/sRGB primaries, 1 = BT.2020 primaries
-    int scalingMode;          // 0 = Bilinear, 1 = Bicubic (Mitchell-Netravali), 2 = Lanczos-3
+    int scalingMode;          // 0 = Bilinear, 1 = Bicubic, 2 = Lanczos-3, 3 = MetalFX
     float bitScale;           // 1.0 for 8-bit/P010 VideoToolbox, 65535/1023 for sw 10-bit
     float edrHeadroom;        // >= 1.0 (1.0 on SDR displays)
     float masteringMaxNits;   // content mastering peak luminance in nits
     int hasSubtitle;          // 0 = none, 1 = screen-space text, 2 = video-space PGS bitmap
     float4 subtitleRect;      // x, y, width, height in normalized [0,1] UV space
-    float subtitleNitsScale;  // e.g. 1.4 (140 nits) in SDR-white=1.0 linear units
-    float _pad0;
-    float _pad1;
-    float _pad2;
+    float4 cropRect;          // x, y, width, height in normalized [0,1] video UV space
+    float4 enhancementParams; // x = debandStrength, y = casSharpness, z = animeRestore, w = subtitleNitsScale
+    int hasSecondarySub;      // 0 = none, 1 = screen-space secondary text
+    int doviMode;             // 0 = off, 1 = Profile 5 IPTPQc2, 2 = Profile 8.1/HDR10+ trim
+    int scopeCols;            // e.g. 128
+    int scopeRows;            // e.g. 64
+    float4 secondarySubRect;  // x, y, width, height for secondary subtitle
+};
+
+struct DoViFrameUniforms {
+    float4 yccToRGBRow0;
+    float4 yccToRGBRow1;
+    float4 yccToRGBRow2;
+    float4 rgbToLMSRow0;
+    float4 rgbToLMSRow1;
+    float4 rgbToLMSRow2;
+    float4 trimParams;        // x = slope, y = offset, z = power, w = hasColorMatrices
+    int4 polyCounts;          // x = pivotsY, y = pivotsCb, z = pivotsCr, w = hasPolyReshape
+    float4 pivotsPacked[7];   // 27 pivots across 3 components * 9 pivots
+    float4 polyCoefsPacked[18]; // 72 floats across 3 components * 8 pieces * 3 coefs
 };
 
 struct VertexOut {
@@ -53,7 +69,6 @@ vertex VertexOut videoVertexShader(
 }
 
 static float mitchellWeight(float x) {
-    // Mitchell-Netravali (B = 1/3, C = 1/3) balanced sharpness without ringing
     x = abs(x);
     if (x < 1.0) {
         return (7.0 * x * x * x - 12.0 * x * x + 16.0 / 3.0) / 6.0;
@@ -81,7 +96,7 @@ static float4 sampleFiltered(
     float2 uv,
     int scalingMode
 ) {
-    if (scalingMode == 0) {
+    if (scalingMode == 0 || scalingMode == 3) {
         return tex.sample(linearSampler, uv);
     }
 
@@ -229,6 +244,76 @@ static float3 convertGamutToDisplayP3(float3 linearRGB, int isBT2020) {
     }
 }
 
+static float readPackedFloat(constant float4 *arr, int index) {
+    return arr[index >> 2][index & 3];
+}
+
+static float3 reshapeDoViYUV(float3 yuv, constant DoViFrameUniforms &dovi) {
+    if (dovi.polyCounts.w == 0) {
+        return yuv;
+    }
+    float3 out = yuv;
+    int counts[3] = { dovi.polyCounts.x, dovi.polyCounts.y, dovi.polyCounts.z };
+    for (int c = 0; c < 3; c++) {
+        int np = min(counts[c], 9);
+        if (np < 2) {
+            continue;
+        }
+        float x = clamp(yuv[c], 0.0, 1.0);
+        int piece = 0;
+        for (int p = 1; p < np - 1; p++) {
+            float piv = readPackedFloat(dovi.pivotsPacked, c * 9 + p);
+            if (x >= piv) {
+                piece = p;
+            }
+        }
+        int baseCoefIdx = (c * 8 + piece) * 3;
+        float c0 = readPackedFloat(dovi.polyCoefsPacked, baseCoefIdx + 0);
+        float c1 = readPackedFloat(dovi.polyCoefsPacked, baseCoefIdx + 1);
+        float c2 = readPackedFloat(dovi.polyCoefsPacked, baseCoefIdx + 2);
+        out[c] = clamp(c0 + x * (c1 + x * c2), 0.0, 1.0);
+    }
+    return out;
+}
+
+static float3 decodeDoViProfile5ToBT2020LinearSDR(float3 yuv, constant DoViFrameUniforms &dovi) {
+    float3 reshaped = reshapeDoViYUV(yuv, dovi);
+    float3 ipt = reshaped - float3(dovi.yccToRGBRow0.w, dovi.yccToRGBRow1.w, dovi.yccToRGBRow2.w);
+    float3 pqLMS = float3(
+        dot(dovi.yccToRGBRow0.xyz, ipt),
+        dot(dovi.yccToRGBRow1.xyz, ipt),
+        dot(dovi.yccToRGBRow2.xyz, ipt)
+    );
+    // pqEOTFToLinearSDRUnits outputs nits/203; evaluate in [0, 10000/203] linear units
+    float3 lmsLinear = pqEOTFToLinearSDRUnits(clamp(pqLMS, 0.0, 1.0));
+    float3 weightedLMS = float3(
+        dot(dovi.rgbToLMSRow0.xyz, lmsLinear),
+        dot(dovi.rgbToLMSRow1.xyz, lmsLinear),
+        dot(dovi.rgbToLMSRow2.xyz, lmsLinear)
+    );
+    // Exact inverse of BT.2100 RGB->LMS matrix
+    const float3x3 lmsToBT2020 = float3x3(
+        float3( 3.43660669, -2.50645212,  0.06984542),
+        float3(-0.79132956,  1.98360045, -0.19227090),
+        float3(-0.02594990, -0.09891371,  1.12486361)
+    );
+    return max(lmsToBT2020 * weightedLMS, 0.0);
+}
+
+static float3 applyDynamicTrim(float3 linearP3, float slope, float offset, float power, float headroom) {
+    if (abs(slope - 1.0) < 1e-4 && abs(offset) < 1e-4 && abs(power - 1.0) < 1e-4) {
+        return linearP3;
+    }
+    float lum = dot(linearP3, float3(0.22897, 0.69174, 0.07929));
+    if (lum <= 1e-6) {
+        return float3(0.0);
+    }
+    float normLum = clamp(lum / max(1.0, headroom), 0.0, 1.0);
+    float trimmed = clamp(pow(max(normLum, 1e-6), max(0.25, min(2.5, power))) * slope + offset, 0.0, 1.0);
+    float newLum = trimmed * max(1.0, headroom);
+    return max(linearP3 * (newLum / lum), 0.0);
+}
+
 static float3 toneMapBT2390(float3 linearP3, float headroom, float contentPeakNits) {
     float maxDisplay = max(1.0, headroom);
     float displayPeakNits = maxDisplay * 203.0;
@@ -273,39 +358,45 @@ static float interleavedGradientNoise(float2 pos) {
     return fract(52.9829189 * fract(dot(pos, float2(0.06711056, 0.00583715))));
 }
 
-fragment float4 videoFragmentShader(
-    VertexOut in [[stage_in]],
-    constant VideoRenderUniforms &uniforms [[buffer(0)]],
-    texture2d<float> tex0 [[texture(0)]],
-    texture2d<float> tex1 [[texture(1)]],
-    texture2d<float> tex2 [[texture(2)]],
-    texture2d<float> subTex [[texture(3)]]
+static float3 sampleSourceLinearP3(
+    float2 videoUV,
+    constant VideoRenderUniforms &uniforms,
+    constant DoViFrameUniforms &dovi,
+    texture2d<float> tex0,
+    texture2d<float> tex1,
+    texture2d<float> tex2,
+    sampler linearSampler
 ) {
-    constexpr sampler linearSampler(coord::normalized, address::clamp_to_edge, filter::linear);
-
-    float2 videoUV = (in.screenUV - 0.5) / max(uniforms.videoScale, float2(1e-5)) + 0.5;
-    bool insideVideo = (videoUV.x >= 0.0 && videoUV.x <= 1.0 && videoUV.y >= 0.0 && videoUV.y <= 1.0);
-
-    float3 linearP3 = float3(0.0);
-
-    if (insideVideo) {
-        if (uniforms.planeMode == 2) {
-            float4 bgra = sampleFiltered(tex0, linearSampler, videoUV, uniforms.scalingMode);
-            float3 linearRGB = sdrEOTFToLinear(bgra.rgb);
-            linearP3 = convertGamutToDisplayP3(linearRGB, uniforms.isWideGamutBT2020);
+    float3 linearP3;
+    if (uniforms.planeMode == 2) {
+        float4 bgra = sampleFiltered(tex0, linearSampler, videoUV, uniforms.scalingMode);
+        float3 linearRGB = sdrEOTFToLinear(bgra.rgb);
+        linearP3 = convertGamutToDisplayP3(linearRGB, uniforms.isWideGamutBT2020);
+    } else {
+        float3 yuv;
+        if (uniforms.planeMode == 0) {
+            float y = sampleFiltered(tex0, linearSampler, videoUV, uniforms.scalingMode).r * uniforms.bitScale;
+            float2 uv = tex1.sample(linearSampler, videoUV).rg * uniforms.bitScale;
+            yuv = float3(y, uv.x, uv.y);
         } else {
-            float3 yuv;
-            if (uniforms.planeMode == 0) {
-                float y = sampleFiltered(tex0, linearSampler, videoUV, uniforms.scalingMode).r * uniforms.bitScale;
-                float2 uv = tex1.sample(linearSampler, videoUV).rg * uniforms.bitScale;
-                yuv = float3(y, uv.x, uv.y);
-            } else {
-                float y = sampleFiltered(tex0, linearSampler, videoUV, uniforms.scalingMode).r * uniforms.bitScale;
-                float u = tex1.sample(linearSampler, videoUV).r * uniforms.bitScale;
-                float v = tex2.sample(linearSampler, videoUV).r * uniforms.bitScale;
-                yuv = float3(y, u, v);
-            }
+            float y = sampleFiltered(tex0, linearSampler, videoUV, uniforms.scalingMode).r * uniforms.bitScale;
+            float u = tex1.sample(linearSampler, videoUV).r * uniforms.bitScale;
+            float v = tex2.sample(linearSampler, videoUV).r * uniforms.bitScale;
+            yuv = float3(y, u, v);
+        }
 
+        if (uniforms.doviMode == 1 && dovi.trimParams.w > 0.5) {
+            float3 linearBT2020 = decodeDoViProfile5ToBT2020LinearSDR(yuv, dovi);
+            linearP3 = convertGamutToDisplayP3(linearBT2020, 1);
+            linearP3 = toneMapBT2390(linearP3, uniforms.edrHeadroom, uniforms.masteringMaxNits);
+            linearP3 = applyDynamicTrim(
+                linearP3,
+                dovi.trimParams.x,
+                dovi.trimParams.y,
+                dovi.trimParams.z,
+                uniforms.edrHeadroom
+            );
+        } else {
             float3 encodedRGB = yuvToRGB(yuv, uniforms.colorRange, uniforms.colorMatrix);
             float3 linearRGB;
 
@@ -322,24 +413,268 @@ fragment float4 videoFragmentShader(
             if (uniforms.transfer == 1) {
                 linearP3 = toneMapBT2390(linearP3, uniforms.edrHeadroom, uniforms.masteringMaxNits);
             }
+            if (uniforms.doviMode == 2) {
+                linearP3 = applyDynamicTrim(
+                    linearP3,
+                    dovi.trimParams.x,
+                    dovi.trimParams.y,
+                    dovi.trimParams.z,
+                    uniforms.edrHeadroom
+                );
+            }
+        }
+    }
+    return linearP3;
+}
+
+static float3 applyEnhancements(
+    float3 center,
+    float2 videoUV,
+    float2 srcTexel,
+    float debandStrength,
+    float casSharpness,
+    float animeRestore,
+    float bitScale,
+    texture2d<float> tex0,
+    sampler linearSampler,
+    int planeMode
+) {
+    float3 result = center;
+
+    // 1. 8-bit Gradient Debanding (luma-guided stratified multi-tap blend)
+    if (debandStrength > 0.005) {
+        float2 offsets[4] = {
+            float2( 11.0,  5.0),
+            float2(-11.0, -5.0),
+            float2( -5.0, 11.0),
+            float2(  5.0,-11.0)
+        };
+        float centerY = dot(center, float3(0.22897, 0.69174, 0.07929));
+        float accumDiff = 0.0;
+        float maxDiff = 0.0;
+        for (int i = 0; i < 4; i++) {
+            float nY = tex0.sample(linearSampler, clamp(videoUV + offsets[i] * srcTexel, 0.0, 1.0)).r * bitScale;
+            float nLin = pow(max(nY, 0.0), 2.2);
+            float d = abs(nLin - centerY);
+            accumDiff += (nLin - centerY);
+            maxDiff = max(maxDiff, d);
+        }
+        float thresh = 0.032;
+        if (maxDiff < thresh && centerY > 1e-4) {
+            float w = clamp(1.0 - maxDiff / thresh, 0.0, 1.0) * debandStrength * 0.7;
+            float targetY = max(0.0, centerY + (accumDiff * 0.25) * w);
+            result *= (targetY / centerY);
         }
     }
 
-    if (uniforms.hasSubtitle == 1 || (uniforms.hasSubtitle == 2 && insideVideo)) {
-        float2 spaceUV = (uniforms.hasSubtitle == 2) ? videoUV : in.screenUV;
-        float2 subOrigin = uniforms.subtitleRect.xy;
-        float2 subSize = uniforms.subtitleRect.zw;
-        float2 subUV = (spaceUV - subOrigin) / max(subSize, float2(1e-5));
-        if (subUV.x >= 0.0 && subUV.x <= 1.0 && subUV.y >= 0.0 && subUV.y <= 1.0) {
-            float4 subSample = subTex.sample(linearSampler, subUV);
-            float3 subSRGB = (subSample.a > 1e-4) ? clamp(subSample.rgb / subSample.a, 0.0, 1.0) : float3(0.0);
-            float3 subLinear = sdrEOTFToLinear(subSRGB) * subSample.a * uniforms.subtitleNitsScale;
-            linearP3 = linearP3 * (1.0 - subSample.a) + subLinear;
+    // 2. CAS-inspired Contrast Adaptive Sharpening & Anime Line Restore in Linear P3 luminance
+    if (casSharpness > 0.005 || animeRestore > 0.005) {
+        float centerY = max(1e-5, tex0.sample(linearSampler, videoUV).r * bitScale);
+        float topY = tex0.sample(linearSampler, clamp(videoUV + float2(0.0, -srcTexel.y), 0.0, 1.0)).r * bitScale;
+        float botY = tex0.sample(linearSampler, clamp(videoUV + float2(0.0,  srcTexel.y), 0.0, 1.0)).r * bitScale;
+        float leftY = tex0.sample(linearSampler, clamp(videoUV + float2(-srcTexel.x, 0.0), 0.0, 1.0)).r * bitScale;
+        float rightY = tex0.sample(linearSampler, clamp(videoUV + float2( srcTexel.x, 0.0), 0.0, 1.0)).r * bitScale;
+
+        float minY = min(centerY, min(min(topY, botY), min(leftY, rightY)));
+        float maxY = max(centerY, max(max(topY, botY), max(leftY, rightY)));
+        float avgY = 0.25 * (topY + botY + leftY + rightY);
+
+        float gain = 1.0;
+        if (casSharpness > 0.005) {
+            float contrast = clamp(maxY - minY, 0.0, 1.0);
+            float amp = sqrt(clamp(min(minY, 1.0 - maxY) / max(maxY, 1e-4), 0.0, 1.0));
+            float w = -0.14 * mix(0.3, 1.0, casSharpness) * amp * smoothstep(0.005, 0.25, 1.0 - contrast);
+            float sharpenedY = clamp((centerY + w * 4.0 * avgY) / max(1.0 + 4.0 * w, 1e-3), minY * 0.85, maxY * 1.15);
+            gain *= clamp(sharpenedY / centerY, 0.65, 1.45);
         }
+        if (animeRestore > 0.005) {
+            // Subtle dark-line thinning & crisp ink contrast (Anime4K heuristic)
+            float edgeDarken = max(0.0, avgY - centerY);
+            float inkFactor = clamp(1.0 - edgeDarken * 2.2 * animeRestore, 0.62, 1.0);
+            gain *= inkFactor;
+        }
+        result *= (planeMode == 2 ? mix(1.0, gain, 0.75) : gain);
+    }
+
+    return result;
+}
+
+static float3 compositeSubtitle(
+    float3 linearP3,
+    float2 spaceUV,
+    float4 rect,
+    float nitsScale,
+    texture2d<float> subTex,
+    sampler linearSampler
+) {
+    float2 subUV = (spaceUV - rect.xy) / max(rect.zw, float2(1e-5));
+    if (subUV.x >= 0.0 && subUV.x <= 1.0 && subUV.y >= 0.0 && subUV.y <= 1.0) {
+        float4 subSample = subTex.sample(linearSampler, subUV);
+        float3 subSRGB = (subSample.a > 1e-4) ? clamp(subSample.rgb / subSample.a, 0.0, 1.0) : float3(0.0);
+        float3 subLinear = sdrEOTFToLinear(subSRGB) * subSample.a * nitsScale;
+        return linearP3 * (1.0 - subSample.a) + subLinear;
+    }
+    return linearP3;
+}
+
+fragment float4 videoFragmentShader(
+    VertexOut in [[stage_in]],
+    constant VideoRenderUniforms &uniforms [[buffer(0)]],
+    constant DoViFrameUniforms &dovi [[buffer(1)]],
+    texture2d<float> tex0 [[texture(0)]],
+    texture2d<float> tex1 [[texture(1)]],
+    texture2d<float> tex2 [[texture(2)]],
+    texture2d<float> subTex [[texture(3)]],
+    texture2d<float> subTex2 [[texture(4)]]
+) {
+    constexpr sampler linearSampler(coord::normalized, address::clamp_to_edge, filter::linear);
+
+    float2 scaledUV = (in.screenUV - 0.5) / max(uniforms.videoScale, float2(1e-5)) + 0.5;
+    bool insideVideo = (scaledUV.x >= 0.0 && scaledUV.x <= 1.0 && scaledUV.y >= 0.0 && scaledUV.y <= 1.0);
+
+    float3 linearP3 = float3(0.0);
+    float2 videoUV = uniforms.cropRect.xy + scaledUV * uniforms.cropRect.zw;
+
+    if (insideVideo) {
+        linearP3 = sampleSourceLinearP3(videoUV, uniforms, dovi, tex0, tex1, tex2, linearSampler);
+
+        float2 srcTexel = 1.0 / max(float2(tex0.get_width(), tex0.get_height()), float2(1.0));
+        linearP3 = applyEnhancements(
+            linearP3,
+            videoUV,
+            srcTexel,
+            uniforms.enhancementParams.x,
+            uniforms.enhancementParams.y,
+            uniforms.enhancementParams.z,
+            uniforms.bitScale,
+            tex0,
+            linearSampler,
+            uniforms.planeMode
+        );
+    }
+
+    float nitsScale = uniforms.enhancementParams.w;
+    if (uniforms.hasSubtitle == 1 || (uniforms.hasSubtitle == 2 && insideVideo)) {
+        float2 spaceUV = (uniforms.hasSubtitle == 2) ? scaledUV : in.screenUV;
+        linearP3 = compositeSubtitle(linearP3, spaceUV, uniforms.subtitleRect, nitsScale, subTex, linearSampler);
+    }
+    if (uniforms.hasSecondarySub == 1) {
+        linearP3 = compositeSubtitle(linearP3, in.screenUV, uniforms.secondarySubRect, nitsScale, subTex2, linearSampler);
     }
 
     float dither = (interleavedGradientNoise(in.position.xy) - 0.5) / 1024.0;
     linearP3 = max(linearP3 + dither, 0.0);
-
     return float4(linearP3, 1.0);
+}
+
+/// First-stage linear Display-P3 shader for MetalFX Spatial Scaling (renders cropped native source resolution without subtitles).
+fragment float4 videoMetalFXPrepShader(
+    VertexOut in [[stage_in]],
+    constant VideoRenderUniforms &uniforms [[buffer(0)]],
+    constant DoViFrameUniforms &dovi [[buffer(1)]],
+    texture2d<float> tex0 [[texture(0)]],
+    texture2d<float> tex1 [[texture(1)]],
+    texture2d<float> tex2 [[texture(2)]]
+) {
+    constexpr sampler linearSampler(coord::normalized, address::clamp_to_edge, filter::linear);
+    float2 videoUV = uniforms.cropRect.xy + in.texCoord * uniforms.cropRect.zw;
+    float3 linearP3 = sampleSourceLinearP3(videoUV, uniforms, dovi, tex0, tex1, tex2, linearSampler);
+
+    float2 srcTexel = 1.0 / max(float2(tex0.get_width(), tex0.get_height()), float2(1.0));
+    linearP3 = applyEnhancements(
+        linearP3,
+        videoUV,
+        srcTexel,
+        uniforms.enhancementParams.x,
+        0.0, // Apply CAS after MetalFX upscaling for crispest edges
+        uniforms.enhancementParams.z,
+        uniforms.bitScale,
+        tex0,
+        linearSampler,
+        uniforms.planeMode
+    );
+    return float4(max(linearP3, 0.0), 1.0);
+}
+
+/// Final compositing pass over MetalFX-upscaled RGBA16Float frame + crisp Retina subtitles + CAS post-sharpen.
+fragment float4 videoMetalFXCompositeShader(
+    VertexOut in [[stage_in]],
+    constant VideoRenderUniforms &uniforms [[buffer(0)]],
+    texture2d<float> upscaledTex [[texture(0)]],
+    texture2d<float> subTex [[texture(3)]],
+    texture2d<float> subTex2 [[texture(4)]]
+) {
+    constexpr sampler linearSampler(coord::normalized, address::clamp_to_edge, filter::linear);
+    float2 scaledUV = (in.screenUV - 0.5) / max(uniforms.videoScale, float2(1e-5)) + 0.5;
+    bool insideVideo = (scaledUV.x >= 0.0 && scaledUV.x <= 1.0 && scaledUV.y >= 0.0 && scaledUV.y <= 1.0);
+
+    float3 linearP3 = float3(0.0);
+    if (insideVideo) {
+        linearP3 = upscaledTex.sample(linearSampler, scaledUV).rgb;
+        float cas = uniforms.enhancementParams.y;
+        if (cas > 0.005) {
+            float2 dstTexel = 1.0 / max(float2(upscaledTex.get_width(), upscaledTex.get_height()), float2(1.0));
+            float3 top = upscaledTex.sample(linearSampler, clamp(scaledUV + float2(0.0, -dstTexel.y), 0.0, 1.0)).rgb;
+            float3 bot = upscaledTex.sample(linearSampler, clamp(scaledUV + float2(0.0,  dstTexel.y), 0.0, 1.0)).rgb;
+            float3 left = upscaledTex.sample(linearSampler, clamp(scaledUV + float2(-dstTexel.x, 0.0), 0.0, 1.0)).rgb;
+            float3 right = upscaledTex.sample(linearSampler, clamp(scaledUV + float2( dstTexel.x, 0.0), 0.0, 1.0)).rgb;
+            float3 avg = 0.25 * (top + bot + left + right);
+            linearP3 = max(linearP3 + (linearP3 - avg) * (0.65 * cas), 0.0);
+        }
+    }
+
+    float nitsScale = uniforms.enhancementParams.w;
+    if (uniforms.hasSubtitle == 1 || (uniforms.hasSubtitle == 2 && insideVideo)) {
+        float2 spaceUV = (uniforms.hasSubtitle == 2) ? scaledUV : in.screenUV;
+        linearP3 = compositeSubtitle(linearP3, spaceUV, uniforms.subtitleRect, nitsScale, subTex, linearSampler);
+    }
+    if (uniforms.hasSecondarySub == 1) {
+        linearP3 = compositeSubtitle(linearP3, in.screenUV, uniforms.secondarySubRect, nitsScale, subTex2, linearSampler);
+    }
+
+    float dither = (interleavedGradientNoise(in.position.xy) - 0.5) / 1024.0;
+    return float4(max(linearP3 + dither, 0.0), 1.0);
+}
+
+/// GPU Compute Kernel sampling source video into 4 planes x (cols * rows) atomic histogram bins for Luma Waveform & RGB Parade.
+kernel void computeColorScopesKernel(
+    uint2 gid [[thread_position_in_grid]],
+    constant VideoRenderUniforms &uniforms [[buffer(0)]],
+    constant DoViFrameUniforms &dovi [[buffer(1)]],
+    texture2d<float> tex0 [[texture(0)]],
+    texture2d<float> tex1 [[texture(1)]],
+    texture2d<float> tex2 [[texture(2)]],
+    device atomic_uint *bins [[buffer(2)]]
+) {
+    uint gridW = 256;
+    uint gridH = 128;
+    if (gid.x >= gridW || gid.y >= gridH) {
+        return;
+    }
+
+    constexpr sampler linearSampler(coord::normalized, address::clamp_to_edge, filter::linear);
+    float2 sampleUV = float2((float(gid.x) + 0.5) / float(gridW), (float(gid.y) + 0.5) / float(gridH));
+    float2 videoUV = uniforms.cropRect.xy + sampleUV * uniforms.cropRect.zw;
+
+    float3 linearP3 = sampleSourceLinearP3(videoUV, uniforms, dovi, tex0, tex1, tex2, linearSampler);
+    float normScale = max(1.0, uniforms.edrHeadroom);
+    float3 normRGB = clamp(linearP3 / normScale, 0.0, 1.0);
+    // Display gamma (~1/2.2) maps linear intensities evenly onto a waveform scope graticule
+    float3 scopeRGB = pow(normRGB, 1.0 / 2.2);
+    float luma = dot(scopeRGB, float3(0.22897, 0.69174, 0.07929));
+
+    uint cols = uint(max(1, uniforms.scopeCols));
+    uint rows = uint(max(1, uniforms.scopeRows));
+    uint xBin = min(cols - 1, (gid.x * cols) / gridW);
+    uint planeStride = cols * rows;
+
+    uint yL = rows - 1 - min(rows - 1, uint(luma * float(rows - 1) + 0.5));
+    uint yR = rows - 1 - min(rows - 1, uint(scopeRGB.r * float(rows - 1) + 0.5));
+    uint yG = rows - 1 - min(rows - 1, uint(scopeRGB.g * float(rows - 1) + 0.5));
+    uint yB = rows - 1 - min(rows - 1, uint(scopeRGB.b * float(rows - 1) + 0.5));
+
+    atomic_fetch_add_explicit(&bins[0 * planeStride + yL * cols + xBin], 1u, memory_order_relaxed);
+    atomic_fetch_add_explicit(&bins[1 * planeStride + yR * cols + xBin], 1u, memory_order_relaxed);
+    atomic_fetch_add_explicit(&bins[2 * planeStride + yG * cols + xBin], 1u, memory_order_relaxed);
+    atomic_fetch_add_explicit(&bins[3 * planeStride + yB * cols + xBin], 1u, memory_order_relaxed);
 }

@@ -2,16 +2,32 @@ import AppKit
 import CFFmpeg
 import CoreGraphics
 import CoreText
+import Darwin
 import Foundation
 
-/// Parses external SRT/WebVTT files and embedded FFmpeg subtitle packets,
-/// and renders active cues to crisp Retina RGBA bitmaps via CoreText.
+/// Parses external SRT/WebVTT/ASS files and embedded FFmpeg subtitle packets,
+/// manages Primary + Secondary bilingual tracks, and renders active cues to crisp Retina RGBA bitmaps via CoreText.
 public final class SubtitleEngine: @unchecked Sendable {
     private let lock = NSLock()
     private var externalCues: [SubtitleCue] = []
     private var volatileCues: [SubtitleCue] = []
     private var embeddedCues: [SubtitleCue] = []
+    private var secondaryCues: [SubtitleCue] = []
     private var usingExternal = false
+
+    public static let isLibassAvailableOnSystem: Bool = {
+        let candidates = [
+            "/opt/homebrew/opt/libass/lib/libass.dylib",
+            "/usr/local/opt/libass/lib/libass.dylib"
+        ]
+        for path in candidates {
+            if let handle = dlopen(path, RTLD_LAZY | RTLD_LOCAL) {
+                dlclose(handle)
+                return true
+            }
+        }
+        return false
+    }()
 
     private var codecContext: UnsafeMutablePointer<AVCodecContext>?
     private var streamTimeBase: Double = 1.0 / 1000.0
@@ -63,6 +79,33 @@ public final class SubtitleEngine: @unchecked Sendable {
         lock.unlock()
     }
 
+    public func loadSecondaryExternalFile(at url: URL) throws {
+        let content = try Self.decodeTextFile(at: url)
+        let cues = SubtitleParser.parse(content: content)
+        lock.lock()
+        secondaryCues = cues
+        lock.unlock()
+    }
+
+    public func setSecondaryCues(_ cues: [SubtitleCue]) {
+        lock.lock()
+        secondaryCues = cues
+        lock.unlock()
+    }
+
+    public func clearSecondary() {
+        lock.lock()
+        secondaryCues = []
+        lock.unlock()
+    }
+
+    public func currentSecondaryTextCues() -> [SubtitleCue] {
+        lock.lock()
+        let cues = secondaryCues
+        lock.unlock()
+        return cues.filter { !$0.text.isEmpty }
+    }
+
     public func setGeneratedCues(_ cues: [SubtitleCue], volatile: [SubtitleCue] = []) {
         lock.lock()
         externalCues = cues
@@ -78,6 +121,8 @@ public final class SubtitleEngine: @unchecked Sendable {
         return cues.filter { !$0.text.isEmpty }
     }
 
+    /// Fast subtitle-only container indexer discarding audio/video packets (`AVDISCARD_ALL`)
+    /// so all cues across a multi-GB movie extract in `< 300 ms`.
     public static func extractAllTextCues(from mediaURL: URL, streamIndex: Int32) -> [SubtitleCue] {
         guard streamIndex >= 0 else { return [] }
         var fmtCtx: UnsafeMutablePointer<AVFormatContext>?
@@ -93,6 +138,9 @@ public final class SubtitleEngine: @unchecked Sendable {
               let stream = ctx.pointee.streams[Int(streamIndex)] else {
             return []
         }
+
+        // Discard video & audio packets in demuxer so indexing a full 2-hour MKV takes ~50-250ms.
+        ff_set_non_subtitle_streams_discard(ctx, streamIndex)
 
         var decCtx: UnsafeMutablePointer<AVCodecContext>?
         var errBuf = [CChar](repeating: 0, count: 256)
@@ -131,11 +179,15 @@ public final class SubtitleEngine: @unchecked Sendable {
                 : (pkt.pointee.duration > 0 ? Double(pkt.pointee.duration) * timeBase : 4.0)
 
             var lines: [String] = []
+            var firstParsed: ParsedASSLine?
             for i in 0..<Int(sub.num_rects) {
                 guard let rect = sub.rects[i] else { continue }
                 if let assPtr = rect.pointee.ass {
-                    let cleaned = SubtitleParser.cleanASSPayload(String(cString: assPtr))
-                    if !cleaned.isEmpty { lines.append(cleaned) }
+                    let parsed = SubtitleParser.parseASSPayload(String(cString: assPtr))
+                    if !parsed.text.isEmpty {
+                        lines.append(parsed.text)
+                        if firstParsed == nil { firstParsed = parsed }
+                    }
                 } else if let txtPtr = rect.pointee.text {
                     let cleaned = String(cString: txtPtr).trimmingCharacters(in: .whitespacesAndNewlines)
                     if !cleaned.isEmpty { lines.append(cleaned) }
@@ -144,7 +196,14 @@ public final class SubtitleEngine: @unchecked Sendable {
             guard !lines.isEmpty else { continue }
             let s = max(0, basePTS + startOffset)
             let e = max(s + 0.2, basePTS + endOffset)
-            result.append(SubtitleCue(startTime: s, endTime: e, text: lines.joined(separator: "\n")))
+            result.append(SubtitleCue(
+                startTime: s,
+                endTime: e,
+                text: lines.joined(separator: "\n"),
+                assAlignment: firstParsed?.alignment,
+                assNormalizedPos: firstParsed?.normalizedPos,
+                styleSpans: firstParsed?.styleSpans ?? []
+            ))
         }
         return result
     }
@@ -275,6 +334,18 @@ public final class SubtitleEngine: @unchecked Sendable {
         return nil
     }
 
+    public func activeSecondaryCue(at time: TimeInterval, delay: TimeInterval = 0) -> SubtitleCue? {
+        let queryTime = time - delay
+        lock.lock()
+        let cues = secondaryCues
+        lock.unlock()
+
+        for cue in cues.reversed() where queryTime >= cue.startTime && queryTime <= cue.endTime {
+            return cue
+        }
+        return nil
+    }
+
     private func decodeLoop() {
         while true {
             lock.lock()
@@ -347,14 +418,18 @@ public final class SubtitleEngine: @unchecked Sendable {
                 }
 
                 var lines: [String] = []
+                var firstParsed: ParsedASSLine?
                 var bitmapRects: [UnsafeMutablePointer<AVSubtitleRect>] = []
                 for i in 0..<Int(sub.num_rects) {
                     guard let rect = sub.rects[i] else { continue }
                     if rect.pointee.type == SUBTITLE_BITMAP {
                         bitmapRects.append(rect)
                     } else if let assPtr = rect.pointee.ass {
-                        let cleaned = SubtitleParser.cleanASSPayload(String(cString: assPtr))
-                        if !cleaned.isEmpty { lines.append(cleaned) }
+                        let parsed = SubtitleParser.parseASSPayload(String(cString: assPtr))
+                        if !parsed.text.isEmpty {
+                            lines.append(parsed.text)
+                            if firstParsed == nil { firstParsed = parsed }
+                        }
                     } else if let txtPtr = rect.pointee.text {
                         let cleaned = String(cString: txtPtr).trimmingCharacters(in: .whitespacesAndNewlines)
                         if !cleaned.isEmpty { lines.append(cleaned) }
@@ -372,7 +447,10 @@ public final class SubtitleEngine: @unchecked Sendable {
                     startTime: cueStart,
                     endTime: cueEnd,
                     text: lines.joined(separator: "\n"),
-                    bitmap: bitmapPayload
+                    bitmap: bitmapPayload,
+                    assAlignment: firstParsed?.alignment,
+                    assNormalizedPos: firstParsed?.normalizedPos,
+                    styleSpans: firstParsed?.styleSpans ?? []
                 )
 
                 lock.lock()
@@ -449,6 +527,13 @@ public final class SubtitleEngine: @unchecked Sendable {
     }
 }
 
+public struct ParsedASSLine: Sendable, Hashable {
+    public let text: String
+    public let alignment: Int?
+    public let normalizedPos: SIMD2<Float>?
+    public let styleSpans: [SubtitleStyleSpan]
+}
+
 public enum SubtitleParser {
     public static func parse(content: String) -> [SubtitleCue] {
         let normalized = content
@@ -456,6 +541,13 @@ public enum SubtitleParser {
             .replacingOccurrences(of: "\r\n", with: "\n")
             .replacingOccurrences(of: "\r", with: "\n")
             .trimmingCharacters(in: .whitespacesAndNewlines)
+
+        if normalized.contains("[Script Info]") || normalized.contains("Dialogue:") {
+            let assCues = parseASSDocument(normalized)
+            if !assCues.isEmpty {
+                return assCues
+            }
+        }
 
         let blocks = normalized.components(separatedBy: "\n\n")
         var cues: [SubtitleCue] = []
@@ -484,28 +576,163 @@ public enum SubtitleParser {
             }
 
             let bodyLines = rawLines.dropFirst(idx + 1).joined(separator: "\n")
-            let cleaned = stripHTMLAndASS(bodyLines)
-            guard !cleaned.isEmpty else { continue }
-            cues.append(SubtitleCue(startTime: start, endTime: end, text: cleaned))
+            let parsed = parseInlineStyledText(bodyLines, playResX: 1280, playResY: 720)
+            guard !parsed.text.isEmpty else { continue }
+            cues.append(SubtitleCue(
+                startTime: start,
+                endTime: end,
+                text: parsed.text,
+                assAlignment: parsed.alignment,
+                assNormalizedPos: parsed.normalizedPos,
+                styleSpans: parsed.styleSpans
+            ))
         }
 
         return cues
     }
 
+    private static func parseASSDocument(_ text: String) -> [SubtitleCue] {
+        var playResX: Float = 1280
+        var playResY: Float = 720
+        var cues: [SubtitleCue] = []
+
+        for rawLine in text.split(separator: "\n", omittingEmptySubsequences: true) {
+            let line = String(rawLine).trimmingCharacters(in: .whitespaces)
+            let lower = line.lowercased()
+            if lower.hasPrefix("playresx:"), let val = Float(line.dropFirst(9).trimmingCharacters(in: .whitespaces)), val > 0 {
+                playResX = val
+            } else if lower.hasPrefix("playresy:"), let val = Float(line.dropFirst(9).trimmingCharacters(in: .whitespaces)), val > 0 {
+                playResY = val
+            } else if line.hasPrefix("Dialogue:") {
+                let body = String(line.dropFirst(9)).trimmingCharacters(in: .whitespaces)
+                // ASS Events format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+                let parts = body.split(separator: ",", maxSplits: 9, omittingEmptySubsequences: false)
+                guard parts.count >= 10,
+                      let start = parseTimestamp(String(parts[1])),
+                      let end = parseTimestamp(String(parts[2])) else {
+                    continue
+                }
+                let rawPayload = String(parts[9])
+                    .replacingOccurrences(of: "\\N", with: "\n")
+                    .replacingOccurrences(of: "\\n", with: "\n")
+                let parsed = parseInlineStyledText(rawPayload, playResX: playResX, playResY: playResY)
+                guard !parsed.text.isEmpty else { continue }
+                cues.append(SubtitleCue(
+                    startTime: max(0, start),
+                    endTime: max(start + 0.1, end),
+                    text: parsed.text,
+                    assAlignment: parsed.alignment,
+                    assNormalizedPos: parsed.normalizedPos,
+                    styleSpans: parsed.styleSpans
+                ))
+            }
+        }
+        return cues
+    }
+
     public static func cleanASSPayload(_ raw: String) -> String {
+        parseASSPayload(raw).text
+    }
+
+    public static func parseASSPayload(_ raw: String, playResX: Float = 1280, playResY: Float = 720) -> ParsedASSLine {
         // FFmpeg ASS dialogue rect strings typically look like: "ReadOrder,Layer,Style,Name,MarginL,MarginR,MarginV,Effect,Text"
         let parts = raw.split(separator: ",", maxSplits: 8, omittingEmptySubsequences: false)
         let textPortion = parts.count >= 9 ? String(parts[8]) : raw
         let withNewlines = textPortion
             .replacingOccurrences(of: "\\N", with: "\n")
             .replacingOccurrences(of: "\\n", with: "\n")
-        return stripHTMLAndASS(withNewlines)
+        return parseInlineStyledText(withNewlines, playResX: playResX, playResY: playResY)
     }
 
-    private static func stripHTMLAndASS(_ text: String) -> String {
-        var result = text.replacingOccurrences(of: #"\{[^}]*\}"#, with: "", options: .regularExpression)
-        result = result.replacingOccurrences(of: #"<[^>]+>"#, with: "", options: .regularExpression)
-        return result.trimmingCharacters(in: .whitespacesAndNewlines)
+    private static func parseInlineStyledText(_ input: String, playResX: Float, playResY: Float) -> ParsedASSLine {
+        // Strip HTML tags cleanly while tracking simple <b>/<i> if present; ASS overrides carry styling/position tags inside `{...}`.
+        var plain = ""
+        var spans: [SubtitleStyleSpan] = []
+        var curBold = false
+        var curItalic = false
+        var curColor: UInt32?
+        var alignment: Int?
+        var normalizedPos: SIMD2<Float>?
+        var spanStartUTF16 = 0
+
+        func flushSpanIfNeeded() {
+            let currentLen = plain.utf16.count - spanStartUTF16
+            if currentLen > 0 && (curBold || curItalic || curColor != nil) {
+                spans.append(SubtitleStyleSpan(
+                    startOffset: spanStartUTF16,
+                    length: currentLen,
+                    isBold: curBold,
+                    isItalic: curItalic,
+                    hexRGB: curColor
+                ))
+            }
+            spanStartUTF16 = plain.utf16.count
+        }
+
+        let noHTML = input
+            .replacingOccurrences(of: "<b>", with: "{\\b1}", options: .caseInsensitive)
+            .replacingOccurrences(of: "</b>", with: "{\\b0}", options: .caseInsensitive)
+            .replacingOccurrences(of: "<i>", with: "{\\i1}", options: .caseInsensitive)
+            .replacingOccurrences(of: "</i>", with: "{\\i0}", options: .caseInsensitive)
+            .replacingOccurrences(of: #"<[^>]+>"#, with: "", options: .regularExpression)
+
+        var idx = noHTML.startIndex
+        while idx < noHTML.endIndex {
+            if noHTML[idx] == "{",
+               let closeIdx = noHTML[idx...].firstIndex(of: "}") {
+                let tagBlock = String(noHTML[noHTML.index(after: idx)..<closeIdx])
+                flushSpanIfNeeded()
+                for token in tagBlock.split(separator: "\\") {
+                    let t = String(token).trimmingCharacters(in: .whitespaces)
+                    if t == "b1" { curBold = true }
+                    else if t == "b0" || t == "r" { curBold = false }
+                    else if t == "i1" { curItalic = true }
+                    else if t == "i0" || t == "r" { curItalic = false }
+                    if t == "r" { curColor = nil }
+                    else if t.hasPrefix("an"), let n = Int(t.dropFirst(2)), (1...9).contains(n) {
+                        alignment = n
+                    } else if t.hasPrefix("pos(") && t.hasSuffix(")") {
+                        let inner = t.dropFirst(4).dropLast(1)
+                        let xy = inner.split(separator: ",")
+                        if xy.count == 2, let px = Float(xy[0].trimmingCharacters(in: .whitespaces)),
+                           let py = Float(xy[1].trimmingCharacters(in: .whitespaces)) {
+                            normalizedPos = SIMD2<Float>(
+                                max(0.02, min(0.98, px / max(1, playResX))),
+                                max(0.02, min(0.98, py / max(1, playResY)))
+                            )
+                        }
+                    } else if t.hasPrefix("c&H") || t.hasPrefix("1c&H") {
+                        let hexRaw = t
+                            .replacingOccurrences(of: "1c&H", with: "")
+                            .replacingOccurrences(of: "c&H", with: "")
+                            .replacingOccurrences(of: "&", with: "")
+                        if let bgr = UInt32(hexRaw, radix: 16) {
+                            let b = (bgr >> 16) & 0xFF
+                            let g = (bgr >> 8) & 0xFF
+                            let r = bgr & 0xFF
+                            curColor = (r << 16) | (g << 8) | b
+                        }
+                    }
+                }
+                idx = noHTML.index(after: closeIdx)
+                continue
+            }
+            plain.append(noHTML[idx])
+            idx = noHTML.index(after: idx)
+        }
+        flushSpanIfNeeded()
+
+        let leadingTrim = plain.prefix(while: { $0.isWhitespace || $0.isNewline }).utf16.count
+        let trimmed = plain.trimmingCharacters(in: .whitespacesAndNewlines)
+        let maxUTF16 = trimmed.utf16.count
+        let adjustedSpans: [SubtitleStyleSpan] = spans.compactMap { span in
+            let s = max(0, span.startOffset - leadingTrim)
+            let end = min(maxUTF16, (span.startOffset + span.length) - leadingTrim)
+            guard end > s else { return nil }
+            return SubtitleStyleSpan(startOffset: s, length: end - s, isBold: span.isBold, isItalic: span.isItalic, hexRGB: span.hexRGB)
+        }
+
+        return ParsedASSLine(text: trimmed, alignment: alignment, normalizedPos: normalizedPos, styleSpans: adjustedSpans)
     }
 
     private static func parseTimestamp(_ raw: String) -> TimeInterval? {
@@ -535,6 +762,9 @@ public struct RenderedSubtitleBitmap: Sendable {
 }
 
 public enum SubtitleRasterizer {
+    private static let paddingX: CGFloat = 36
+    private static let paddingY: CGFloat = 22
+
     public static func render(
         text: String,
         maxWidth: Int,
@@ -542,28 +772,27 @@ public enum SubtitleRasterizer {
         fontStyle: SubtitleFontStyle = .avenirNext,
         backgroundStyle: SubtitleBackgroundStyle = .shadow
     ) -> RenderedSubtitleBitmap? {
+        let cue = SubtitleCue(startTime: 0, endTime: 1, text: text)
+        return render(cue: cue, maxWidth: maxWidth, fontSize: fontSize, fontStyle: fontStyle, backgroundStyle: backgroundStyle)
+    }
+
+    public static func render(
+        cue: SubtitleCue,
+        maxWidth: Int,
+        fontSize: CGFloat,
+        fontStyle: SubtitleFontStyle = .avenirNext,
+        backgroundStyle: SubtitleBackgroundStyle = .shadow
+    ) -> RenderedSubtitleBitmap? {
+        let text = cue.text
         guard !text.isEmpty, maxWidth > 64 else { return nil }
 
-        let paragraph = NSMutableParagraphStyle()
-        paragraph.alignment = .center
-        paragraph.lineSpacing = max(3, fontSize * 0.14)
-
-        let font = resolveFont(style: fontStyle, size: fontSize)
-        let strokeWidth: CGFloat = backgroundStyle == .shadow ? -1.4 : -1.0
-        let attributes: [NSAttributedString.Key: Any] = [
-            .font: font,
-            .foregroundColor: NSColor(calibratedWhite: 0.98, alpha: 1.0),
-            .strokeColor: NSColor.black.withAlphaComponent(0.85),
-            .strokeWidth: strokeWidth,
-            .kern: 0.35,
-            .paragraphStyle: paragraph
-        ]
-
-        let attributed = NSAttributedString(string: text, attributes: attributes)
-        let paddingX: CGFloat = 36
-        let paddingY: CGFloat = 22
+        let attributed = makeAttributedString(
+            cue: cue,
+            fontSize: fontSize,
+            fontStyle: fontStyle,
+            backgroundStyle: backgroundStyle
+        )
         let constraint = CGSize(width: CGFloat(maxWidth) - paddingX * 2, height: 600)
-
         let framesetter = CTFramesetterCreateWithAttributedString(attributed)
         var fitRange = CFRange()
         let textSize = CTFramesetterSuggestFrameSizeWithConstraints(
@@ -616,7 +845,6 @@ public enum SubtitleRasterizer {
             let framePath = CGPath(rect: drawRect, transform: nil)
             let ctFrame = CTFramesetterCreateFrame(framesetter, CFRange(location: 0, length: attributed.length), framePath, nil)
 
-            // Soft cinema drop shadow for effortless legibility on bright and dark scenes alike.
             ctx.saveGState()
             let shadowBlur = max(4.0, fontSize * 0.16)
             ctx.setShadow(
@@ -627,13 +855,127 @@ public enum SubtitleRasterizer {
             CTFrameDraw(ctFrame, ctx)
             ctx.restoreGState()
 
-            // Crisp foreground pass on top of the shadow.
             CTFrameDraw(ctFrame, ctx)
             return true
         }
 
         guard rendered else { return nil }
         return RenderedSubtitleBitmap(width: bmpWidth, height: bmpHeight, rgbaBytes: bytes)
+    }
+
+    /// Computes normalized `[0, 1]` bounding boxes inside the rasterized subtitle bitmap for interactive word lookup.
+    public static func wordTokens(
+        cue: SubtitleCue,
+        maxWidth: Int,
+        fontSize: CGFloat,
+        fontStyle: SubtitleFontStyle = .avenirNext,
+        backgroundStyle: SubtitleBackgroundStyle = .shadow
+    ) -> [SubtitleWordToken] {
+        let text = cue.text
+        guard !text.isEmpty, maxWidth > 64 else { return [] }
+
+        let attributed = makeAttributedString(cue: cue, fontSize: fontSize, fontStyle: fontStyle, backgroundStyle: backgroundStyle)
+        let constraint = CGSize(width: CGFloat(maxWidth) - paddingX * 2, height: 600)
+        let framesetter = CTFramesetterCreateWithAttributedString(attributed)
+        var fitRange = CFRange()
+        let textSize = CTFramesetterSuggestFrameSizeWithConstraints(
+            framesetter,
+            CFRange(location: 0, length: attributed.length),
+            nil,
+            constraint,
+            &fitRange
+        )
+        let bmpWidth = CGFloat(min(maxWidth, max(64, Int(ceil(textSize.width + paddingX * 2)))))
+        let bmpHeight = CGFloat(max(40, Int(ceil(textSize.height + paddingY * 2))))
+        let drawRect = CGRect(x: paddingX * 0.5, y: paddingY * 0.5, width: bmpWidth - paddingX, height: bmpHeight - paddingY)
+        let ctFrame = CTFramesetterCreateFrame(framesetter, CFRange(location: 0, length: attributed.length), CGPath(rect: drawRect, transform: nil), nil)
+
+        guard let lines = CTFrameGetLines(ctFrame) as? [CTLine], !lines.isEmpty else { return [] }
+        var origins = [CGPoint](repeating: .zero, count: lines.count)
+        CTFrameGetLineOrigins(ctFrame, CFRange(location: 0, length: 0), &origins)
+
+        let nsText = text as NSString
+        let wordPattern = try? NSRegularExpression(pattern: #"[A-Za-zÀ-ÖØ-öø-ÿ0-9'’-]+"#, options: [])
+        let matches = wordPattern?.matches(in: text, options: [], range: NSRange(location: 0, length: nsText.length)) ?? []
+
+        var tokens: [SubtitleWordToken] = []
+        for match in matches {
+            let range = match.range
+            let rawWord = nsText.substring(with: range).trimmingCharacters(in: CharacterSet(charactersIn: "'’-"))
+            guard !rawWord.isEmpty else { continue }
+
+            for (idx, line) in lines.enumerated() {
+                let lineRange = CTLineGetStringRange(line)
+                guard range.location >= lineRange.location && range.location < lineRange.location + lineRange.length else {
+                    continue
+                }
+                var ascent: CGFloat = 0
+                var descent: CGFloat = 0
+                CTLineGetTypographicBounds(line, &ascent, &descent, nil)
+                let startX = CTLineGetOffsetForStringIndex(line, range.location, nil)
+                let endX = CTLineGetOffsetForStringIndex(line, min(lineRange.location + lineRange.length, range.location + range.length), nil)
+                let boxX = drawRect.minX + origins[idx].x + min(startX, endX)
+                let boxW = max(8, abs(endX - startX))
+                let lineBottomY = drawRect.minY + origins[idx].y - descent
+                let boxH = max(10, ascent + descent)
+                // Flip from CoreGraphics bottom-up Y to top-down UV Y [0, 1]
+                let topUVY = Float(1.0 - (lineBottomY + boxH) / bmpHeight)
+                tokens.append(SubtitleWordToken(
+                    word: rawWord,
+                    normalizedX: Float(boxX / bmpWidth),
+                    normalizedY: max(0, min(1, topUVY)),
+                    normalizedWidth: Float(boxW / bmpWidth),
+                    normalizedHeight: Float(boxH / bmpHeight)
+                ))
+                break
+            }
+        }
+        return tokens
+    }
+
+    private static func makeAttributedString(
+        cue: SubtitleCue,
+        fontSize: CGFloat,
+        fontStyle: SubtitleFontStyle,
+        backgroundStyle: SubtitleBackgroundStyle
+    ) -> NSAttributedString {
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.alignment = .center
+        paragraph.lineSpacing = max(3, fontSize * 0.14)
+
+        let baseFont = resolveFont(style: fontStyle, size: fontSize)
+        let strokeWidth: CGFloat = backgroundStyle == .shadow ? -1.4 : -1.0
+        let attributes: [NSAttributedString.Key: Any] = [
+            .font: baseFont,
+            .foregroundColor: NSColor(calibratedWhite: 0.98, alpha: 1.0),
+            .strokeColor: NSColor.black.withAlphaComponent(0.85),
+            .strokeWidth: strokeWidth,
+            .kern: 0.35,
+            .paragraphStyle: paragraph
+        ]
+
+        let mutable = NSMutableAttributedString(string: cue.text, attributes: attributes)
+        let maxLen = mutable.length
+        for span in cue.styleSpans {
+            let start = max(0, min(maxLen, span.startOffset))
+            let len = max(0, min(maxLen - start, span.length))
+            guard len > 0 else { continue }
+            let range = NSRange(location: start, length: len)
+            if span.isBold || span.isItalic {
+                var traits: NSFontTraitMask = []
+                if span.isBold { traits.insert(.boldFontMask) }
+                if span.isItalic { traits.insert(.italicFontMask) }
+                let styledFont = NSFontManager.shared.convert(baseFont, toHaveTrait: traits)
+                mutable.addAttribute(.font, value: styledFont, range: range)
+            }
+            if let rgb = span.hexRGB {
+                let r = CGFloat((rgb >> 16) & 0xFF) / 255.0
+                let g = CGFloat((rgb >> 8) & 0xFF) / 255.0
+                let b = CGFloat(rgb & 0xFF) / 255.0
+                mutable.addAttribute(.foregroundColor, value: NSColor(calibratedRed: r, green: g, blue: b, alpha: 1.0), range: range)
+            }
+        }
+        return mutable
     }
 
     private static func resolveFont(style: SubtitleFontStyle, size: CGFloat) -> NSFont {

@@ -9,10 +9,15 @@ import UniformTypeIdentifiers
 final class HUDVisibilityModel {
     var isHUDVisible: Bool = true
     var showStatsOverlay: Bool = false
+    var showColorScopes: Bool = false
     var isFullscreen: Bool = false
     var isPlaylistVisible: Bool = false
     var isPiPActive: Bool = false
     var showAISubtitleSheet: Bool = false
+    var showSubtitleSearch: Bool = false
+    var showExportSheet: Bool = false
+    var showWatchPartyPopover: Bool = false
+    var showWaveform: Bool = true
     var toastMessage: String?
 }
 
@@ -124,7 +129,7 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate {
         guard let first = urls.first else { return }
         if urls.count == 1 {
             let ext = first.pathExtension.lowercased()
-            if ["srt", "vtt"].contains(ext) && session.metadata != nil {
+            if ["srt", "vtt", "ass", "ssa"].contains(ext) && session.metadata != nil {
                 try? session.loadExternalSubtitle(url: first)
                 showToast("Loaded subtitle: \(first.lastPathComponent)")
                 revealHUDTemporarily()
@@ -136,7 +141,7 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate {
             playlist.loadFromSingleURLAsync(first)
             playURL(first, restoreHistory: restoreHistory)
         } else {
-            let mediaURLs = urls.filter { !["srt", "vtt"].contains($0.pathExtension.lowercased()) }
+            let mediaURLs = urls.filter { !["srt", "vtt", "ass", "ssa"].contains($0.pathExtension.lowercased()) }
             if let firstMedia = mediaURLs.first {
                 if firstMedia.isFileURL {
                     NSDocumentController.shared.noteNewRecentDocumentURL(firstMedia)
@@ -239,9 +244,12 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate {
         panel.canChooseFiles = true
         panel.canChooseDirectories = false
         panel.allowsMultipleSelection = false
-        if let srt = UTType(filenameExtension: "srt"), let vtt = UTType(filenameExtension: "vtt") {
-            panel.allowedContentTypes = [srt, vtt]
-        }
+        panel.allowedContentTypes = [
+            UTType(filenameExtension: "srt"),
+            UTType(filenameExtension: "vtt"),
+            UTType(filenameExtension: "ass"),
+            UTType(filenameExtension: "ssa")
+        ].compactMap { $0 }
         guard let win = window else { return }
         panel.beginSheetModal(for: win) { [weak self] response in
             if response == .OK, let url = panel.url {
@@ -315,6 +323,15 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate {
         videoView = MetalPlayerNSView(session: session) { [weak self] droppedURL in
             self?.openMedia(url: droppedURL)
         }
+        videoView.shouldCaptureScopes = { [weak self] in
+            self?.hudModel.showColorScopes ?? false
+        }
+        videoView.onPauseForWordLookup = { [weak self] in
+            guard let self else { return }
+            if self.session.state == .playing {
+                self.session.pause()
+            }
+        }
         videoView.translatesAutoresizingMaskIntoConstraints = false
         contentView.addSubview(videoView)
 
@@ -329,6 +346,7 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate {
             onAddToPlaylist: { [weak self] in self?.presentOpenPanel(appendToPlaylist: true) },
             onSelectPlaylistItem: { [weak self] item in self?.playPlaylistItem(item) },
             onOpenExternalSubtitle: { [weak self] in self?.presentSubtitleOpenPanel() },
+            onOpenSecondaryExternalSubtitle: { [weak self] in self?.openSecondaryExternalSubtitlePanel() },
             onToggleFullscreen: { [weak self] in self?.toggleFullscreen() },
             onTogglePiP: { [weak self] in self?.togglePictureInPicture() },
             onCaptureScreenshot: { [weak self] in self?.captureScreenshotWithToast() },
@@ -573,10 +591,21 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate {
             setWindowButtonsHidden(false)
         }
 
-        guard session.state == .playing, !hudModel.isPlaylistVisible, !hudModel.showAISubtitleSheet else { return }
+        guard session.state == .playing,
+              !hudModel.isPlaylistVisible,
+              !hudModel.showAISubtitleSheet,
+              !hudModel.showSubtitleSearch,
+              !hudModel.showExportSheet,
+              !hudModel.showWatchPartyPopover else { return }
 
         let work = DispatchWorkItem { [weak self] in
-            guard let self, self.session.state == .playing, !self.hudModel.isPlaylistVisible, !self.hudModel.showAISubtitleSheet else { return }
+            guard let self,
+                  self.session.state == .playing,
+                  !self.hudModel.isPlaylistVisible,
+                  !self.hudModel.showAISubtitleSheet,
+                  !self.hudModel.showSubtitleSearch,
+                  !self.hudModel.showExportSheet,
+                  !self.hudModel.showWatchPartyPopover else { return }
             self.hudModel.isHUDVisible = false
             self.setWindowButtonsHidden(true)
             NSCursor.setHiddenUntilMouseMoves(true)
@@ -612,6 +641,10 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate {
 
     override func mouseDown(with event: NSEvent) {
         revealHUDTemporarily()
+        if event.modifierFlags.contains(.option),
+           videoView.handleSubtitleWordLookup(atWindowPoint: event.locationInWindow) {
+            return
+        }
         if event.clickCount == 2, session.metadata != nil {
             if hudModel.isPiPActive {
                 togglePictureInPicture()
@@ -621,6 +654,53 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate {
         } else {
             super.mouseDown(with: event)
         }
+    }
+
+    func toggleColorScopes() {
+        hudModel.showColorScopes.toggle()
+        videoView.requestPausedRedraw()
+        revealHUDTemporarily()
+    }
+
+    func toggleSubtitleSearch() {
+        guard session.metadata != nil else { return }
+        hudModel.showSubtitleSearch.toggle()
+        revealHUDTemporarily()
+    }
+
+    func presentExportSelectionSheet() {
+        guard session.metadata != nil else { return }
+        hudModel.showExportSheet = true
+        revealHUDTemporarily()
+    }
+
+    func toggleWatchPartyPopover() {
+        hudModel.showWatchPartyPopover.toggle()
+        revealHUDTemporarily()
+    }
+
+    func openSecondaryExternalSubtitlePanel() {
+        guard session.metadata != nil else { return }
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = false
+        panel.title = "Select Secondary Subtitle File (Bilingual)"
+        panel.allowedContentTypes = [
+            UTType(filenameExtension: "srt"),
+            UTType(filenameExtension: "vtt"),
+            UTType(filenameExtension: "ass"),
+            UTType(filenameExtension: "ssa")
+        ].compactMap { $0 }
+
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        do {
+            try session.loadSecondaryExternalSubtitle(url: url)
+            showToast("Secondary Sub: \(url.lastPathComponent)")
+        } catch {
+            showToast("Failed secondary subtitle: \(error.localizedDescription)")
+        }
+        revealHUDTemporarily()
     }
 
     private func installKeyboardMonitor() {
@@ -634,6 +714,26 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate {
         if hudModel.showAISubtitleSheet {
             if event.keyCode == 53 {
                 hudModel.showAISubtitleSheet = false
+                return true
+            }
+            return false
+        }
+        if hudModel.showExportSheet {
+            if event.keyCode == 53 {
+                hudModel.showExportSheet = false
+                return true
+            }
+            return false
+        }
+        if hudModel.showSubtitleSearch {
+            if event.keyCode == 53 {
+                hudModel.showSubtitleSearch = false
+                return true
+            }
+            // Allow ⌘F to toggle search closed even while search text field has focus
+            let mods = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+            if mods.contains(.command), event.charactersIgnoringModifiers?.lowercased() == "f" {
+                hudModel.showSubtitleSearch = false
                 return true
             }
             return false
@@ -654,6 +754,18 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate {
                 captureScreenshotWithToast()
                 return true
             }
+            if char == "f" && !flags.contains(.option) && !flags.contains(.shift) {
+                toggleSubtitleSearch()
+                return true
+            }
+            if char == "e" && flags.contains(.shift) {
+                presentExportSelectionSheet()
+                return true
+            }
+            if char == "w" && flags.contains(.shift) {
+                toggleWatchPartyPopover()
+                return true
+            }
             if char == "p" && flags.contains(.option) {
                 togglePictureInPicture()
                 return true
@@ -663,6 +775,11 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate {
                 return true
             }
             return false
+        }
+
+        if flags.contains(.option), char == "i" {
+            toggleColorScopes()
+            return true
         }
 
         if event.characters == "?" {

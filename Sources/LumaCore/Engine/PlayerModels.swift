@@ -63,6 +63,61 @@ public enum VideoColorTransfer: Int32, Sendable {
     case hlg = 2
 }
 
+public struct DolbyVisionFrameData: Hashable, Sendable {
+    public let profile: UInt8
+    public let hasPolynomialReshape: Bool
+    public let hasColorMatrices: Bool
+    public let yccToRGB: [Float]
+    public let yccOffset: [Float]
+    public let rgbToLMS: [Float]
+    public let numPivots: [UInt8]
+    public let pivots: [Float]
+    public let polyCoefs: [Float]
+    public let trimSlope: Float
+    public let trimOffset: Float
+    public let trimPower: Float
+    public let targetMaxNits: Float
+    public let sourceMaxNits: Float
+    public let hasHDR10Plus: Bool
+    public let hdr10PlusMaxNits: Float
+
+    public init(
+        profile: UInt8,
+        hasPolynomialReshape: Bool,
+        hasColorMatrices: Bool,
+        yccToRGB: [Float],
+        yccOffset: [Float],
+        rgbToLMS: [Float],
+        numPivots: [UInt8],
+        pivots: [Float],
+        polyCoefs: [Float],
+        trimSlope: Float = 1.0,
+        trimOffset: Float = 0.0,
+        trimPower: Float = 1.0,
+        targetMaxNits: Float = 0.0,
+        sourceMaxNits: Float = 0.0,
+        hasHDR10Plus: Bool = false,
+        hdr10PlusMaxNits: Float = 0.0
+    ) {
+        self.profile = profile
+        self.hasPolynomialReshape = hasPolynomialReshape
+        self.hasColorMatrices = hasColorMatrices
+        self.yccToRGB = yccToRGB
+        self.yccOffset = yccOffset
+        self.rgbToLMS = rgbToLMS
+        self.numPivots = numPivots
+        self.pivots = pivots
+        self.polyCoefs = polyCoefs
+        self.trimSlope = trimSlope
+        self.trimOffset = trimOffset
+        self.trimPower = trimPower
+        self.targetMaxNits = targetMaxNits
+        self.sourceMaxNits = sourceMaxNits
+        self.hasHDR10Plus = hasHDR10Plus
+        self.hdr10PlusMaxNits = hdr10PlusMaxNits
+    }
+}
+
 public struct VideoColorInfo: Hashable, Sendable {
     public let range: VideoColorRange
     public let matrix: VideoColorMatrix
@@ -72,12 +127,21 @@ public struct VideoColorInfo: Hashable, Sendable {
     public let masteringMinLuminance: Float
     public let maxCLL: UInt32
     public let maxFALL: UInt32
+    public let dovi: DolbyVisionFrameData?
 
     public var isHDR: Bool {
-        transfer == .pq || transfer == .hlg
+        transfer == .pq || transfer == .hlg || (dovi != nil)
     }
 
     public var summaryLabel: String {
+        if let dovi {
+            if dovi.profile > 0 {
+                return "Dolby Vision P\(dovi.profile)"
+            }
+            if dovi.hasHDR10Plus {
+                return "BT.2020 / HDR10+"
+            }
+        }
         let gamut = isWideGamutBT2020 ? "BT.2020" : (matrix == .bt601 ? "BT.601" : "BT.709")
         let trc: String
         switch transfer {
@@ -96,7 +160,8 @@ public struct VideoColorInfo: Hashable, Sendable {
         masteringMaxLuminance: 100,
         masteringMinLuminance: 0.005,
         maxCLL: 0,
-        maxFALL: 0
+        maxFALL: 0,
+        dovi: nil
     )
 
     public init(
@@ -107,7 +172,8 @@ public struct VideoColorInfo: Hashable, Sendable {
         masteringMaxLuminance: Float,
         masteringMinLuminance: Float,
         maxCLL: UInt32,
-        maxFALL: UInt32
+        maxFALL: UInt32,
+        dovi: DolbyVisionFrameData? = nil
     ) {
         self.range = range
         self.matrix = matrix
@@ -117,9 +183,10 @@ public struct VideoColorInfo: Hashable, Sendable {
         self.masteringMinLuminance = masteringMinLuminance
         self.maxCLL = maxCLL
         self.maxFALL = maxFALL
+        self.dovi = dovi
     }
 
-    init(ffmpeg meta: FFColorMetadata, height: Int) {
+    init(ffmpeg meta: FFColorMetadata, height: Int, streamDoViProfile: UInt8 = 0) {
         let fullRange = meta.color_range == Int32(AVCOL_RANGE_JPEG.rawValue)
         self.range = fullRange ? .full : .limited
 
@@ -144,14 +211,48 @@ public struct VideoColorInfo: Hashable, Sendable {
         }
 
         self.isWideGamutBT2020 = meta.color_primaries == Int32(AVCOL_PRI_BT2020.rawValue)
-        self.masteringMaxLuminance = meta.has_mastering_display != 0 && meta.mastering_max_luminance > 1
+        let dynamicPeak = max(meta.dovi_source_max_nits, meta.hdr10_plus_max_nits)
+        let baseMax = (meta.has_mastering_display != 0 && meta.mastering_max_luminance > 1)
             ? meta.mastering_max_luminance
             : 1000.0
+        self.masteringMaxLuminance = dynamicPeak > 1.0 ? dynamicPeak : baseMax
         self.masteringMinLuminance = meta.has_mastering_display != 0
             ? meta.mastering_min_luminance
             : 0.005
         self.maxCLL = meta.has_content_light != 0 ? meta.max_cll : 0
         self.maxFALL = meta.has_content_light != 0 ? meta.max_fall : 0
+
+        if meta.has_dovi != 0 || meta.has_hdr10_plus != 0 || streamDoViProfile > 0 {
+            let resolvedProfile = meta.dovi_profile > 0 ? meta.dovi_profile : streamDoViProfile
+            var copyMeta = meta
+            let ycc = withUnsafeBytes(of: &copyMeta.dovi_ycc_to_rgb) { Array($0.bindMemory(to: Float.self)) }
+            let off = withUnsafeBytes(of: &copyMeta.dovi_ycc_to_rgb_offset) { Array($0.bindMemory(to: Float.self)) }
+            let lms = withUnsafeBytes(of: &copyMeta.dovi_rgb_to_lms) { Array($0.bindMemory(to: Float.self)) }
+            let numP = withUnsafeBytes(of: &copyMeta.dovi_num_pivots) { Array($0.bindMemory(to: UInt8.self)) }
+            let pivots = withUnsafeBytes(of: &copyMeta.dovi_pivots) { Array($0.bindMemory(to: Float.self)) }
+            let coefs = withUnsafeBytes(of: &copyMeta.dovi_poly_coef) { Array($0.bindMemory(to: Float.self)) }
+
+            self.dovi = DolbyVisionFrameData(
+                profile: resolvedProfile,
+                hasPolynomialReshape: meta.dovi_has_poly != 0,
+                hasColorMatrices: meta.dovi_has_color != 0,
+                yccToRGB: ycc,
+                yccOffset: off,
+                rgbToLMS: lms,
+                numPivots: numP,
+                pivots: pivots,
+                polyCoefs: coefs,
+                trimSlope: meta.dovi_trim_slope,
+                trimOffset: meta.dovi_trim_offset,
+                trimPower: meta.dovi_trim_power,
+                targetMaxNits: meta.dovi_target_max_nits,
+                sourceMaxNits: meta.dovi_source_max_nits,
+                hasHDR10Plus: meta.has_hdr10_plus != 0,
+                hdr10PlusMaxNits: meta.hdr10_plus_max_nits
+            )
+        } else {
+            self.dovi = nil
+        }
     }
 }
 
@@ -281,6 +382,45 @@ public struct PlaybackStats: Equatable, Sendable {
     public let isHDR: Bool
     public let edrHeadroom: Float
     public let avSyncOffsetMs: Double
+    public let doviProfileLabel: String?
+    public let bitrateMbps: Double
+    public let bitrateHistoryMbps: [Double]
+
+    public init(
+        videoCodec: String,
+        audioCodec: String,
+        isHardwareDecode: Bool,
+        width: Int,
+        height: Int,
+        sourceFPS: Double,
+        renderedFPS: Double,
+        droppedFrames: UInt64,
+        bitDepth: Int,
+        colorDescription: String,
+        isHDR: Bool,
+        edrHeadroom: Float,
+        avSyncOffsetMs: Double,
+        doviProfileLabel: String? = nil,
+        bitrateMbps: Double = 0,
+        bitrateHistoryMbps: [Double] = []
+    ) {
+        self.videoCodec = videoCodec
+        self.audioCodec = audioCodec
+        self.isHardwareDecode = isHardwareDecode
+        self.width = width
+        self.height = height
+        self.sourceFPS = sourceFPS
+        self.renderedFPS = renderedFPS
+        self.droppedFrames = droppedFrames
+        self.bitDepth = bitDepth
+        self.colorDescription = colorDescription
+        self.isHDR = isHDR
+        self.edrHeadroom = edrHeadroom
+        self.avSyncOffsetMs = avSyncOffsetMs
+        self.doviProfileLabel = doviProfileLabel
+        self.bitrateMbps = bitrateMbps
+        self.bitrateHistoryMbps = bitrateHistoryMbps
+    }
 
     public static let empty = PlaybackStats(
         videoCodec: "-",
@@ -303,6 +443,7 @@ public enum VideoScalingMode: Int32, CaseIterable, Identifiable, Sendable {
     case bilinear = 0
     case bicubic = 1
     case lanczos3 = 2
+    case metalFX = 3
 
     public var id: Int32 { rawValue }
 
@@ -311,6 +452,7 @@ public enum VideoScalingMode: Int32, CaseIterable, Identifiable, Sendable {
         case .bilinear: return "Bilinear (Low Power)"
         case .bicubic: return "Bicubic (Balanced)"
         case .lanczos3: return "Lanczos-3 (Sharp)"
+        case .metalFX: return "MetalFX Spatial (AI Upscale)"
         }
     }
 
@@ -319,8 +461,84 @@ public enum VideoScalingMode: Int32, CaseIterable, Identifiable, Sendable {
         case .bilinear: return "Bilinear"
         case .bicubic: return "Bicubic"
         case .lanczos3: return "Lanczos-3"
+        case .metalFX: return "MetalFX"
         }
     }
+}
+
+public struct VideoEnhancementSettings: Hashable, Sendable {
+    public var debandStrength: Float
+    public var casSharpness: Float
+    public var animeRestoreStrength: Float
+    public var autoCropBlackBars: Bool
+
+    public init(
+        debandStrength: Float = 0.0,
+        casSharpness: Float = 0.0,
+        animeRestoreStrength: Float = 0.0,
+        autoCropBlackBars: Bool = false
+    ) {
+        self.debandStrength = max(0.0, min(1.0, debandStrength))
+        self.casSharpness = max(0.0, min(1.0, casSharpness))
+        self.animeRestoreStrength = max(0.0, min(1.0, animeRestoreStrength))
+        self.autoCropBlackBars = autoCropBlackBars
+    }
+
+    public static let `default` = VideoEnhancementSettings()
+}
+
+public struct NormalizedCropRect: Equatable, Hashable, Sendable {
+    public let x: Float
+    public let y: Float
+    public let width: Float
+    public let height: Float
+
+    public init(x: Float = 0, y: Float = 0, width: Float = 1, height: Float = 1) {
+        self.x = max(0, min(0.45, x))
+        self.y = max(0, min(0.45, y))
+        self.width = max(0.1, min(1.0 - self.x, width))
+        self.height = max(0.1, min(1.0 - self.y, height))
+    }
+
+    public static let full = NormalizedCropRect(x: 0, y: 0, width: 1, height: 1)
+
+    public var effectiveAspectScaleWidthFactor: Double {
+        Double(width / max(0.1, height))
+    }
+}
+
+public struct ColorScopeSnapshot: Equatable, Sendable {
+    public let columns: Int
+    public let rows: Int
+    public let lumaWaveform: [UInt8]
+    public let redParade: [UInt8]
+    public let greenParade: [UInt8]
+    public let blueParade: [UInt8]
+
+    public init(
+        columns: Int,
+        rows: Int,
+        lumaWaveform: [UInt8],
+        redParade: [UInt8],
+        greenParade: [UInt8],
+        blueParade: [UInt8]
+    ) {
+        self.columns = columns
+        self.rows = rows
+        self.lumaWaveform = lumaWaveform
+        self.redParade = redParade
+        self.greenParade = greenParade
+        self.blueParade = blueParade
+    }
+
+    public static let empty = ColorScopeSnapshot(
+        columns: 0,
+        rows: 0,
+        lumaWaveform: [],
+        redParade: [],
+        greenParade: [],
+        blueParade: []
+    )
 }
 
 public enum VideoAspectRatioMode: String, CaseIterable, Identifiable, Sendable {
@@ -434,25 +652,96 @@ public struct SubtitleBitmapPayload: Hashable, Sendable {
     }
 }
 
+public struct SubtitleStyleSpan: Hashable, Sendable {
+    public let startOffset: Int
+    public let length: Int
+    public let isBold: Bool
+    public let isItalic: Bool
+    public let hexRGB: UInt32?
+
+    public init(startOffset: Int, length: Int, isBold: Bool = false, isItalic: Bool = false, hexRGB: UInt32? = nil) {
+        self.startOffset = startOffset
+        self.length = length
+        self.isBold = isBold
+        self.isItalic = isItalic
+        self.hexRGB = hexRGB
+    }
+}
+
+public struct SubtitleWordToken: Identifiable, Hashable, Sendable {
+    public let id: String
+    public let word: String
+    public let normalizedX: Float
+    public let normalizedY: Float
+    public let normalizedWidth: Float
+    public let normalizedHeight: Float
+
+    public init(
+        word: String,
+        normalizedX: Float,
+        normalizedY: Float,
+        normalizedWidth: Float,
+        normalizedHeight: Float
+    ) {
+        self.id = "\(word)-\(normalizedX)-\(normalizedY)"
+        self.word = word
+        self.normalizedX = normalizedX
+        self.normalizedY = normalizedY
+        self.normalizedWidth = normalizedWidth
+        self.normalizedHeight = normalizedHeight
+    }
+}
+
 public struct SubtitleCue: Identifiable, Hashable, Sendable {
     public let id: UUID
     public let startTime: TimeInterval
     public let endTime: TimeInterval
     public let text: String
     public let bitmap: SubtitleBitmapPayload?
+    public let assAlignment: Int?
+    public let assNormalizedPos: SIMD2<Float>?
+    public let styleSpans: [SubtitleStyleSpan]
 
     public init(
         id: UUID = UUID(),
         startTime: TimeInterval,
         endTime: TimeInterval,
         text: String,
-        bitmap: SubtitleBitmapPayload? = nil
+        bitmap: SubtitleBitmapPayload? = nil,
+        assAlignment: Int? = nil,
+        assNormalizedPos: SIMD2<Float>? = nil,
+        styleSpans: [SubtitleStyleSpan] = []
     ) {
         self.id = id
         self.startTime = startTime
         self.endTime = endTime
         self.text = text
         self.bitmap = bitmap
+        self.assAlignment = assAlignment
+        self.assNormalizedPos = assNormalizedPos
+        self.styleSpans = styleSpans
+    }
+}
+
+public struct SubtitleSearchResult: Identifiable, Hashable, Sendable {
+    public let id: String
+    public let title: String
+    public let sourceLabel: String
+    public let timestamp: TimeInterval
+    public let isChapter: Bool
+
+    public init(
+        id: String,
+        title: String,
+        sourceLabel: String,
+        timestamp: TimeInterval,
+        isChapter: Bool = false
+    ) {
+        self.id = id
+        self.title = title
+        self.sourceLabel = sourceLabel
+        self.timestamp = timestamp
+        self.isChapter = isChapter
     }
 }
 

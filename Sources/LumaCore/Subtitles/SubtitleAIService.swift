@@ -309,17 +309,50 @@ public enum SubtitleAIService {
         return lines.joined(separator: "\n")
     }
 
+    public static func formatBilingualSRT(primary: [SubtitleCue], secondary: [SubtitleCue]) -> String {
+        var lines: [String] = []
+        let filteredPrimary = primary.filter { !$0.text.isEmpty }
+        for (idx, cue) in filteredPrimary.enumerated() {
+            let mid = (cue.startTime + cue.endTime) * 0.5
+            let secMatch = secondary.first(where: { !$0.text.isEmpty && mid >= $0.startTime && mid <= $0.endTime })
+                ?? secondary.first(where: { !$0.text.isEmpty && abs($0.startTime - cue.startTime) <= 0.6 })
+            lines.append("\(idx + 1)")
+            lines.append("\(formatSRTTimestamp(cue.startTime)) --> \(formatSRTTimestamp(cue.endTime))")
+            if let secMatch, secMatch.text != cue.text {
+                lines.append("\(secMatch.text)\n\(cue.text)")
+            } else {
+                lines.append(cue.text)
+            }
+            lines.append("")
+        }
+        return lines.joined(separator: "\n")
+    }
+
     @discardableResult
     public static func saveSRT(cues: [SubtitleCue], nextTo videoURL: URL, languageCode: String) -> URL? {
-        guard videoURL.isFileURL, !cues.isEmpty else { return nil }
-        let safeLang = languageCode
+        writeSRTString(formatSRT(cues: cues), nextTo: videoURL, suffix: languageCode, isEmpty: cues.isEmpty)
+    }
+
+    @discardableResult
+    public static func saveBilingualSRT(
+        primary: [SubtitleCue],
+        secondary: [SubtitleCue],
+        nextTo videoURL: URL,
+        languageCode: String
+    ) -> URL? {
+        let formatted = formatBilingualSRT(primary: primary, secondary: secondary)
+        return writeSRTString(formatted, nextTo: videoURL, suffix: "\(languageCode).bilingual", isEmpty: primary.isEmpty)
+    }
+
+    private static func writeSRTString(_ content: String, nextTo videoURL: URL, suffix: String, isEmpty: Bool) -> URL? {
+        guard videoURL.isFileURL, !isEmpty, !content.isEmpty else { return nil }
+        let safeSuffix = suffix
             .replacingOccurrences(of: "_", with: "-")
             .replacingOccurrences(of: "/", with: "-")
         let outURL = videoURL
             .deletingPathExtension()
-            .appendingPathExtension(safeLang)
+            .appendingPathExtension(safeSuffix)
             .appendingPathExtension("srt")
-        let content = formatSRT(cues: cues)
         do {
             try content.write(to: outURL, atomically: true, encoding: .utf8)
             return outURL

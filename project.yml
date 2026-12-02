@@ -73,6 +73,8 @@ targets:
             - /opt/homebrew/opt/ffmpeg/lib
     dependencies:
       - sdk: Metal.framework
+      - sdk: MetalFX.framework
+        weak: true
       - sdk: MetalKit.framework
       - sdk: QuartzCore.framework
       - sdk: AVFoundation.framework
@@ -82,8 +84,10 @@ targets:
       - sdk: CoreVideo.framework
       - sdk: CoreMedia.framework
       - sdk: CoreText.framework
+      - sdk: CoreServices.framework
       - sdk: AppKit.framework
       - sdk: IOKit.framework
+      - sdk: Network.framework
       - sdk: Speech.framework
         weak: true
       - sdk: Translation.framework

@@ -7,6 +7,10 @@ public final class AudioDecoder: @unchecked Sendable {
     private var resampler: OpaquePointer?
     private var streamTimeBase: Double = 1.0 / 1000.0
     private var outputSampleRate: Int
+    private var outputChannels: Int = 2
+    private var downmixSettings: AudioDownmixSettings = .default
+    private var requestedConfigVersion: UInt64 = 0
+    private var appliedConfigVersion: UInt64 = 0
 
     private var activeEpoch: UInt64 = 0
     private var flushedCodecEpoch: UInt64 = 0
@@ -41,7 +45,12 @@ public final class AudioDecoder: @unchecked Sendable {
         return drainedEOFEpoch == activeEpoch
     }
 
-    public func configure(stream: UnsafeMutablePointer<AVStream>, epoch: UInt64) throws {
+    public func configure(
+        stream: UnsafeMutablePointer<AVStream>,
+        epoch: UInt64,
+        outputChannels: Int = 2,
+        downmixSettings: AudioDownmixSettings = .default
+    ) throws {
         stop()
 
         var outCtx: UnsafeMutablePointer<AVCodecContext>?
@@ -51,8 +60,17 @@ public final class AudioDecoder: @unchecked Sendable {
             throw DemuxerError.openFailed(stringFromCBuffer(errBuf))
         }
 
+        let resolvedChannels = max(2, min(ringBuffer.maxChannels, outputChannels))
         var swr: OpaquePointer?
-        let swrRet = ff_create_stereo_float_resampler(openedCtx, Int32(outputSampleRate), &swr)
+        let swrRet = ff_create_custom_float_resampler(
+            openedCtx,
+            Int32(resolvedChannels),
+            Int32(outputSampleRate),
+            Double(downmixSettings.centerGain),
+            Double(downmixSettings.surroundGain),
+            Double(downmixSettings.lfeGain),
+            &swr
+        )
         guard swrRet >= 0, let createdSwr = swr else {
             avcodec_free_context(&outCtx)
             throw DemuxerError.openFailed(ffmpegErrorString(swrRet))
@@ -64,6 +82,10 @@ public final class AudioDecoder: @unchecked Sendable {
         self.codecContext = openedCtx
         self.resampler = createdSwr
         self.streamTimeBase = tb > 0 ? tb : (1.0 / 1000.0)
+        self.outputChannels = resolvedChannels
+        self.downmixSettings = downmixSettings
+        self.requestedConfigVersion &+= 1
+        self.appliedConfigVersion = self.requestedConfigVersion
         self.activeEpoch = epoch
         self.flushedCodecEpoch = epoch
         self.drainedEOFEpoch = nil
@@ -71,7 +93,16 @@ public final class AudioDecoder: @unchecked Sendable {
         self.shouldStop = false
         lock.unlock()
 
-        ringBuffer.reset(initialPTS: 0, epoch: epoch)
+        ringBuffer.reset(initialPTS: 0, epoch: epoch, activeChannels: resolvedChannels)
+    }
+
+    public func updateResamplerConfiguration(outputChannels: Int, downmixSettings: AudioDownmixSettings) {
+        lock.lock()
+        let clampedChannels = max(2, min(ringBuffer.maxChannels, outputChannels))
+        self.outputChannels = clampedChannels
+        self.downmixSettings = downmixSettings
+        self.requestedConfigVersion &+= 1
+        lock.unlock()
     }
 
     public func start() {
@@ -162,7 +193,7 @@ public final class AudioDecoder: @unchecked Sendable {
             av_frame_free(&framePtr)
         }
 
-        var scratch = [Float](repeating: 0, count: 16_384 * 2)
+        var scratch = [Float](repeating: 0, count: 16_384 * max(2, ringBuffer.maxChannels))
         var runningPTS: TimeInterval = 0
 
         while true {
@@ -202,8 +233,40 @@ public final class AudioDecoder: @unchecked Sendable {
                     flushedCodecEpoch = expectedEpoch
                 }
                 let targetPTSForFlush = discardUntilPTS ?? 0.0
+                let needsResamplerRebuild = (appliedConfigVersion != requestedConfigVersion)
+                let desiredChannels = outputChannels
+                let desiredDownmix = downmixSettings
+                let targetConfigVersion = requestedConfigVersion
                 let swrForFlush = resampler
                 lock.unlock()
+
+                if needsResamplerRebuild {
+                    var newSwr: OpaquePointer?
+                    let buildRet = ff_create_custom_float_resampler(
+                        ctx,
+                        Int32(desiredChannels),
+                        Int32(outputSampleRate),
+                        Double(desiredDownmix.centerGain),
+                        Double(desiredDownmix.surroundGain),
+                        Double(desiredDownmix.lfeGain),
+                        &newSwr
+                    )
+                    if buildRet >= 0, let createdSwr = newSwr {
+                        lock.lock()
+                        var oldSwr = resampler
+                        resampler = createdSwr
+                        appliedConfigVersion = targetConfigVersion
+                        let channelChanged = (ringBuffer.channels != desiredChannels)
+                        lock.unlock()
+                        if oldSwr != nil {
+                            swr_free(&oldSwr)
+                        }
+                        if channelChanged {
+                            ringBuffer.requestFlush(epoch: expectedEpoch, activeChannels: desiredChannels)
+                            ringBuffer.applyFlush(targetPTS: runningPTS, epoch: expectedEpoch)
+                        }
+                    }
+                }
 
                 if needsFlush {
                     avcodec_flush_buffers(ctx)
@@ -276,7 +339,8 @@ public final class AudioDecoder: @unchecked Sendable {
                 return
             }
 
-            let maxOutFrames = max(scratch.count / 2, 4096)
+            let chCount = max(2, ringBuffer.channels)
+            let maxOutFrames = max(scratch.count / chCount, 4096)
             var producedFrames: Int32 = 0
             let convRet = scratch.withUnsafeMutableBufferPointer { buf -> Int32 in
                 guard let base = buf.baseAddress else { return -1 }
@@ -345,9 +409,10 @@ public final class AudioDecoder: @unchecked Sendable {
                 continue
             }
 
+            let chCount = max(2, ringBuffer.channels)
             let maxOutFrames = max(Int(swr_get_out_samples(swr, frame.pointee.nb_samples)), 4096)
-            if scratch.count < maxOutFrames * 2 {
-                scratch = [Float](repeating: 0, count: maxOutFrames * 2)
+            if scratch.count < maxOutFrames * chCount {
+                scratch = [Float](repeating: 0, count: maxOutFrames * chCount)
             }
 
             var producedFrames: Int32 = 0
@@ -401,12 +466,13 @@ public final class AudioDecoder: @unchecked Sendable {
             lock.unlock()
             if stopOrFlushed { return }
 
+            let chCount = max(2, ringBuffer.channels)
             let remaining = frameCount - offsetFrames
             let chunkStartPTS = startPTS + Double(offsetFrames) / Double(outputSampleRate)
             let written = samples.withUnsafeBufferPointer { buf -> Int in
                 guard let base = buf.baseAddress else { return 0 }
                 return ringBuffer.write(
-                    samples: base.advanced(by: offsetFrames * 2),
+                    samples: base.advanced(by: offsetFrames * chCount),
                     frameCount: remaining,
                     chunkStartPTS: chunkStartPTS,
                     epoch: epoch
