@@ -75,69 +75,83 @@ struct SubtitleSearchDrawer: View {
                     .padding(.vertical, 14)
                     .frame(maxWidth: .infinity)
             } else {
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 5) {
-                        ForEach(Array(items.enumerated()), id: \.element.id) { idx, item in
-                            let isSelected = idx == min(selectedIndex, items.count - 1)
-                            HStack(spacing: 10) {
-                                Group {
-                                    if let img = previews[item.id] {
-                                        Image(nsImage: img)
-                                            .resizable()
-                                            .aspectRatio(contentMode: .fill)
-                                    } else {
-                                        Color.white.opacity(0.06)
-                                            .overlay(
-                                                Image(systemName: item.isChapter ? "bookmark.fill" : "text.quote")
-                                                    .font(.system(size: 11))
-                                                    .foregroundStyle(.white.opacity(0.45))
-                                            )
+                ScrollViewReader { proxy in
+                    ScrollView {
+                        LazyVStack(alignment: .leading, spacing: 5) {
+                            ForEach(Array(items.enumerated()), id: \.element.id) { idx, item in
+                                let isSelected = idx == min(selectedIndex, items.count - 1)
+                                HStack(spacing: 10) {
+                                    Group {
+                                        if let img = previews[item.id] {
+                                            Image(nsImage: img)
+                                                .resizable()
+                                                .aspectRatio(contentMode: .fill)
+                                        } else {
+                                            Color.white.opacity(0.06)
+                                                .overlay(
+                                                    Image(systemName: item.isChapter ? "bookmark.fill" : "text.quote")
+                                                        .font(.system(size: 11))
+                                                        .foregroundStyle(.white.opacity(0.45))
+                                                )
+                                        }
+                                    }
+                                    .frame(width: 68, height: 38)
+                                    .clipShape(RoundedRectangle(cornerRadius: 6))
+
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(highlightedTitle(item.title))
+                                            .font(.system(size: 12, weight: isSelected ? .semibold : .regular))
+                                            .foregroundStyle(.white)
+                                            .lineLimit(2)
+
+                                        HStack(spacing: 6) {
+                                            Text(formatTimestamp(item.timestamp))
+                                                .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
+                                                .foregroundStyle(.orange)
+                                            Text(item.sourceLabel)
+                                                .font(.system(size: 10))
+                                                .foregroundStyle(.white.opacity(0.55))
+                                        }
+                                    }
+
+                                    Spacer()
+                                }
+                                .id(item.id)
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 6)
+                                .background {
+                                    if isSelected {
+                                        RoundedRectangle(cornerRadius: 8)
+                                            .fill(.white.opacity(0.14))
                                     }
                                 }
-                                .frame(width: 68, height: 38)
-                                .clipShape(RoundedRectangle(cornerRadius: 6))
-
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(item.title)
-                                        .font(.system(size: 12, weight: isSelected ? .semibold : .regular))
-                                        .foregroundStyle(.white)
-                                        .lineLimit(2)
-
-                                    HStack(spacing: 6) {
-                                        Text(formatTimestamp(item.timestamp))
-                                            .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
-                                            .foregroundStyle(.orange)
-                                        Text(item.sourceLabel)
-                                            .font(.system(size: 10))
-                                            .foregroundStyle(.white.opacity(0.55))
-                                    }
-                                }
-
-                                Spacer()
-                            }
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 6)
-                            .background {
-                                if isSelected {
-                                    RoundedRectangle(cornerRadius: 8)
-                                        .fill(.white.opacity(0.14))
-                                }
-                            }
-                            .contentShape(Rectangle())
-                            .onHover { hovering in
-                                if hovering {
-                                    selectedIndex = idx
+                                .contentShape(Rectangle())
+                                .onAppear {
                                     requestPreviewIfNeeded(for: item)
                                 }
-                            }
-                            .onTapGesture {
-                                session.seek(to: max(0, item.timestamp - 0.5))
-                                onClose()
+                                .onHover { hovering in
+                                    if hovering {
+                                        selectedIndex = idx
+                                        requestPreviewIfNeeded(for: item)
+                                    }
+                                }
+                                .onTapGesture {
+                                    session.seek(to: max(0, item.timestamp - 0.5))
+                                    onClose()
+                                }
                             }
                         }
                     }
+                    .frame(maxHeight: 280)
+                    .onChange(of: selectedIndex) { _, newValue in
+                        guard items.indices.contains(newValue) else { return }
+                        let target = items[newValue]
+                        requestPreviewIfNeeded(for: target)
+                        withAnimation(.easeOut(duration: 0.12)) {
+                            proxy.scrollTo(target.id, anchor: .center)
+                        }
+                    }
                 }
-                .frame(maxHeight: 280)
             }
         }
         .padding(14)
@@ -179,6 +193,26 @@ struct SubtitleSearchDrawer: View {
                 previews[item.id] = img
             }
         }
+    }
+
+    private func highlightedTitle(_ title: String) -> AttributedString {
+        var attributed = AttributedString(title)
+        let needle = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !needle.isEmpty else { return attributed }
+
+        var searchStart = title.startIndex
+        while let match = title.range(
+            of: needle,
+            options: [.caseInsensitive, .diacriticInsensitive],
+            range: searchStart..<title.endIndex
+        ) {
+            if let attrRange = Range(match, in: attributed) {
+                attributed[attrRange].foregroundColor = .orange
+                attributed[attrRange].backgroundColor = Color.orange.opacity(0.22)
+            }
+            searchStart = match.upperBound
+        }
+        return attributed
     }
 
     private func formatTimestamp(_ seconds: TimeInterval) -> String {

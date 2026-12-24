@@ -718,12 +718,12 @@ public final class MetalVideoRenderer: @unchecked Sendable {
                 if let pos = subtitleCue?.assNormalizedPos {
                     normX = max(0.02, min(1.0 - normW - 0.02, pos.x - normW * 0.5))
                     normY = max(0.02, min(1.0 - normH - 0.02, pos.y - normH * 0.5))
-                } else if let align = subtitleCue?.assAlignment, (7...9).contains(align) {
-                    normX = (1.0 - normW) * 0.5
-                    normY = 0.055
                 } else {
-                    normX = (1.0 - normW) * 0.5
-                    normY = max(0.05, 1.0 - normH - 0.065)
+                    (normX, normY) = Self.assAlignedSubtitleOrigin(
+                        normWidth: normW,
+                        normHeight: normH,
+                        assAlignment: subtitleCue?.assAlignment
+                    )
                 }
                 subRect = SIMD4<Float>(normX, normY, normW, normH)
                 primaryNormalizedRect = CGRect(
@@ -1446,5 +1446,37 @@ public final class MetalVideoRenderer: @unchecked Sendable {
                 ? SIMD2<Float>(1.0, Float(viewAspect / targetAspect))
                 : SIMD2<Float>(Float(targetAspect / viewAspect), 1.0)
         }
+    }
+
+    /// Computes normalized top-left viewport origin `(x, y)` in `[0, 1]` coordinates
+    /// for all 9 ASS `\an1..9` numpad alignments (`1,4,7` left, `2,5,8` center, `3,6,9` right).
+    public static func assAlignedSubtitleOrigin(
+        normWidth: Float,
+        normHeight: Float,
+        assAlignment: Int?
+    ) -> (x: Float, y: Float) {
+        let clampedW = max(0, min(1.0, normWidth))
+        let clampedH = max(0, min(1.0, normHeight))
+        let align = assAlignment.flatMap { (1...9).contains($0) ? $0 : nil } ?? 2
+        let col = (align - 1) % 3
+        let normX: Float
+        switch col {
+        case 0:
+            normX = max(0.02, min(1.0 - clampedW - 0.02, 0.045))
+        case 2:
+            normX = max(0.02, 1.0 - clampedW - 0.045)
+        default:
+            normX = max(0, (1.0 - clampedW) * 0.5)
+        }
+        let normY: Float
+        switch align {
+        case 7...9:
+            normY = 0.055
+        case 4...6:
+            normY = max(0.05, (1.0 - clampedH) * 0.5)
+        default:
+            normY = max(0.05, 1.0 - clampedH - 0.065)
+        }
+        return (normX, normY)
     }
 }

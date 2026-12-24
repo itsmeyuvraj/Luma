@@ -18,6 +18,9 @@ final class HUDVisibilityModel {
     var showExportSheet: Bool = false
     var showWatchPartyPopover: Bool = false
     var showWaveform: Bool = true
+    var pauseOnWordLookup: Bool = (UserDefaults.standard.object(forKey: "luma.pauseOnWordLookup") as? Bool) ?? true {
+        didSet { UserDefaults.standard.set(pauseOnWordLookup, forKey: "luma.pauseOnWordLookup") }
+    }
     var toastMessage: String?
 }
 
@@ -327,7 +330,7 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate {
             self?.hudModel.showColorScopes ?? false
         }
         videoView.onPauseForWordLookup = { [weak self] in
-            guard let self else { return }
+            guard let self, self.hudModel.pauseOnWordLookup else { return }
             if self.session.state == .playing {
                 self.session.pause()
             }
@@ -863,6 +866,12 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate {
         case "s":
             cycleSubtitleTrack()
             return true
+        case "k":
+            if session.skipIntroTarget != nil {
+                session.skipActiveIntro()
+                return true
+            }
+            return false
         case "r":
             if session.metadata != nil {
                 cycleAspectRatioMode()

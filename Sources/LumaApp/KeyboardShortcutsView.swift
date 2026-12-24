@@ -25,6 +25,7 @@ enum LumaShortcutsCatalog {
                 ShortcutItem(title: "Fine Seek ±1s", keys: ["⇧", "← / →"]),
                 ShortcutItem(title: "Frame Step Back / Forward", keys: [",", "."]),
                 ShortcutItem(title: "Previous / Next Chapter", keys: ["⌥", "← / →"]),
+                ShortcutItem(title: "Skip Intro / Outro", keys: ["K"]),
                 ShortcutItem(title: "A-B Loop Mark / Clear", keys: ["L"]),
                 ShortcutItem(title: "Speed Slower / Faster", keys: ["[", "]"]),
                 ShortcutItem(title: "Reset Playback Speed (1.0x)", keys: ["⌫"])

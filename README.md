@@ -4,14 +4,14 @@
 Luma is a modern macOS media player designed for smooth, low‑latency playback of video and audio. It leverages GPU‑accelerated rendering and a high‑performance audio pipeline to deliver a responsive experience even with high‑resolution content.
 
 ## Features
-- **GPU‑accelerated video decoding** using Metal for buttery‑smooth playback.
-- **Low‑latency audio pipeline** with optimized buffering and thread‑safe state handling.
-- **Seamless seeking** with coalesced seek requests and pre‑rolling of B‑frames for instant jump‑to‑position.
-- **Thumbnail previews** on the timeline for quick navigation.
-- **Subtitle support** for SRT, VTT, ASS/SSA, embedded tracks, PGS bitmaps, and on-device speech transcription/translation.
-- **Responsive UI** that adapts to dark/light system themes.
-- **Keyboard shortcuts** for common actions (play/pause, seek, volume, fullscreen, etc.).
-- **Robust testing** – automated unit and stress test suite covering HDR10/EDR Metal rendering, VideoToolbox decode, CoreAudio device routing, seeking, and A/V sync.
+- **GPU‑accelerated Metal pipeline & HDR/Dolby Vision** – Hardware VideoToolbox decoding, 10‑bit PQ/HLG Extended Dynamic Range (EDR) tone‑mapping, Dolby Vision Profile 5 & 8.1 dynamic mapping, and real‑time GPU Color Scopes (`⌥I`).
+- **MetalFX Spatial Upscaling, Cinema Shaders & Auto‑Crop** – Apple MetalFX spatial upscaling with Debanding, Contrast‑Adaptive Sharpening (CAS), Anime Line Restoration, and hysteresis‑stabilized Auto Black‑Bar Crop.
+- **Cinema Audio Engine** – 10‑band parametric EQ presets, Night Mode DRC, multichannel 5.1/7.1 downmix & spatial pass‑through, automatic silence skip (2.0x), and scrubber audio waveform visualization.
+- **Bilingual Subtitles, AI Transcription & Word Lookup** – SRT, VTT, ASS/SSA (`\an1..9` alignment, `\pos`, styling), PGS bitmaps, dual bilingual subtitle tracks, on‑device Speech transcription/translation, and `⌥+Click` macOS Dictionary lookup with configurable auto‑pause.
+- **Instant Subtitle & Chapter Search (`⌘F`)** – Live full‑text cue & chapter search with query highlighting, keyboard navigation, and hover/scroll thumbnail previews.
+- **Lossless A‑B Clip & GIF Exporter (`⇧⌘E`)** – Keyframe‑aligned MP4/MKV copy plus H.264, HEVC, ProRes 422, and Animated GIF export with estimated frame count and optional subtitle burn‑in.
+- **Smart Intro/Credits Skip (`K`) & LAN Watch‑Together (`⌘⇧W`)** – Automatic chapter/silence intro detection, zero‑config Bonjour P2P Watch‑Together rooms, Picture‑in‑Picture, playlists, and `⌘/` shortcut overlay.
+- **Automated Test Suite** – Unit and integration tests covering HDR10/EDR & Dolby Vision Metal rendering, MetalFX/shaders, CoreAudio routing, subtitle styling, clip export, and LAN sync.
 
 ## Installation
 ### Homebrew (Recommended)
@@ -71,14 +71,18 @@ The resulting `.app` bundle will be placed in `dist/Luma.app`. You can also gene
   ```bash
   open -a Luma
   ```
-- Use the menu bar or keyboard shortcuts to control playback:
-  - `Space` – Play/Pause
-  - `← / →` – Seek backward/forward 5 seconds
-  - `⌘← / ⌘→` – Seek to start/end
-  - `⌥← / ⌥→` – Seek 30 seconds
-  - `⌘↑ / ⌘↓` – Volume up/down
-  - `F` – Toggle fullscreen
-  - `S` – Open subtitles selector
+- Use the menu bar, floating HUD, or keyboard shortcuts (press `⌘/` in app for the full list):
+  - `Space` – Play / Pause
+  - `← / →` – Seek ±5s (`⇧← / ⇧→` fine ±1s, `,` / `.` frame step)
+  - `⌥← / ⌥→` – Previous / Next chapter
+  - `K` – Skip Intro / Outro (when active)
+  - `L` – Mark / clear A‑B Loop (`⇧⌘E` to export clip / GIF)
+  - `↑ / ↓` / `M` – Volume up/down / Mute
+  - `F` (`2× Click`) – Toggle fullscreen (`⌥⌘P` Picture in Picture, `R` cycle aspect ratio)
+  - `I` / `⌥I` – Toggle pipeline stats / real‑time GPU Color Scopes
+  - `A` / `S` – Cycle Audio / Subtitle track (`B`/`N` audio delay ±50ms, `G`/`H` subtitle timing ±0.1s)
+  - `⌘F` – Search subtitles & chapters (`⌥+Click` on a subtitle word for dictionary lookup)
+  - `P` – Toggle playlist drawer | `⌘S` – Save HDR/SDR screenshot | `⌘⇧W` – LAN Watch‑Together (local Wi‑Fi / Tailscale; uses macOS Local Network permission)
 
 ## Contributing
 Contributions are welcome! Please fork the repository, create a feature branch, and submit a pull request. Follow the existing code style and ensure all tests pass:

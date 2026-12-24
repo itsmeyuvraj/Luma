@@ -149,6 +149,7 @@ struct VideoEnhancementPopover: View {
 
 struct AudioMixerPopover: View {
     @Bindable var session: MediaSession
+    @Bindable var hudModel: HUDVisibilityModel
     let onUserInteraction: () -> Void
 
     var body: some View {
@@ -238,6 +239,10 @@ struct AudioMixerPopover: View {
                 ))
                 .toggleStyle(.switch)
                 .controlSize(.small)
+
+                Toggle("Show Scrubber Audio Waveform", isOn: $hudModel.showWaveform)
+                    .toggleStyle(.switch)
+                    .controlSize(.small)
             }
 
             if state.channelMode == .stereoMix {

@@ -15,6 +15,11 @@ struct ExportSelectionSheet: View {
 
     var body: some View {
         let dur = max(0.25, customEnd - customStart)
+        let sourceFPS = (session.metadata?.videoTracks.first(where: { $0.isDefault }) ?? session.metadata?.videoTracks.first)?.fps ?? 0
+        let effectiveFPS: Double = preset == .animatedGIF
+            ? Double(gifFPS)
+            : (sourceFPS > 1 ? sourceFPS : 30.0)
+        let estimatedFrames = max(1, Int((dur * effectiveFPS).rounded()))
 
         VStack(alignment: .leading, spacing: 14) {
             HStack {
@@ -50,6 +55,9 @@ struct ExportSelectionSheet: View {
                     Text(String(format: "%.1fs", dur))
                         .font(.system(size: 12.5, weight: .semibold, design: .monospaced))
                         .foregroundStyle(.orange)
+                    Text("~\(estimatedFrames) frames")
+                        .font(.system(size: 10, design: .monospaced))
+                        .foregroundStyle(.white.opacity(0.62))
                 }
             }
 

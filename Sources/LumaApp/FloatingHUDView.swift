@@ -156,7 +156,7 @@ struct FloatingHUDView: View {
                                 onUserInteraction()
                                 session.skipActiveIntro()
                             } label: {
-                                Label(skipLabel, systemImage: "forward.end.fill")
+                                Label("\(skipLabel) [K]", systemImage: "forward.end.fill")
                                     .font(.system(size: 12.5, weight: .semibold))
                                     .padding(.horizontal, 14)
                                     .padding(.vertical, 8)
@@ -593,6 +593,7 @@ private struct BottomControlHUDView: View {
                     )
                     TracksMenuView(
                         session: session,
+                        hudModel: hudModel,
                         onOpenExternalSubtitle: onOpenExternalSubtitle,
                         onOpenSecondaryExternalSubtitle: onOpenSecondaryExternalSubtitle,
                         onUserInteraction: onUserInteraction,
@@ -629,7 +630,7 @@ private struct BottomControlHUDView: View {
                     ))
                     .help("Audio Mixer, EQ & Night Mode")
                     .popover(isPresented: $showAudioMixer, arrowEdge: .top) {
-                        AudioMixerPopover(session: session, onUserInteraction: onUserInteraction)
+                        AudioMixerPopover(session: session, hudModel: hudModel, onUserInteraction: onUserInteraction)
                     }
 
                     Button {
@@ -934,6 +935,7 @@ private struct ScalingMenuView: View {
 
 private struct TracksMenuView: View {
     @Bindable var session: MediaSession
+    @Bindable var hudModel: HUDVisibilityModel
     let onOpenExternalSubtitle: () -> Void
     let onOpenSecondaryExternalSubtitle: () -> Void
     let onUserInteraction: () -> Void
@@ -1138,6 +1140,19 @@ private struct TracksMenuView: View {
                     Button("-0.2s (Earlier)") { session.adjustSubtitleDelay(-0.2) }
                     Button("+0.2s (Later)") { session.adjustSubtitleDelay(0.2) }
                     Button("Reset (0.0s)") { session.resetSubtitleDelay() }
+                }
+
+                Divider()
+
+                Button {
+                    onUserInteraction()
+                    hudModel.pauseOnWordLookup.toggle()
+                } label: {
+                    if hudModel.pauseOnWordLookup {
+                        Label("Auto-Pause on Word Lookup", systemImage: "checkmark")
+                    } else {
+                        Text("Auto-Pause on Word Lookup")
+                    }
                 }
             }
 

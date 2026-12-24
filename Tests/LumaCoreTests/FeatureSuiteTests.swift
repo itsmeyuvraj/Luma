@@ -497,6 +497,24 @@ final class FeatureSuiteTests: XCTestCase {
         )
         XCTAssertTrue(bilingual.contains("Ephemeral radiance"))
         XCTAssertTrue(bilingual.contains("Resplandor efímero"))
+
+        // Verify all 9 ASS numpad alignment positions (\an1..9)
+        let bl = MetalVideoRenderer.assAlignedSubtitleOrigin(normWidth: 0.2, normHeight: 0.08, assAlignment: 1)
+        let bc = MetalVideoRenderer.assAlignedSubtitleOrigin(normWidth: 0.2, normHeight: 0.08, assAlignment: 2)
+        let br = MetalVideoRenderer.assAlignedSubtitleOrigin(normWidth: 0.2, normHeight: 0.08, assAlignment: 3)
+        let mc = MetalVideoRenderer.assAlignedSubtitleOrigin(normWidth: 0.2, normHeight: 0.08, assAlignment: 5)
+        let tl = MetalVideoRenderer.assAlignedSubtitleOrigin(normWidth: 0.2, normHeight: 0.08, assAlignment: 7)
+        let tr = MetalVideoRenderer.assAlignedSubtitleOrigin(normWidth: 0.2, normHeight: 0.08, assAlignment: 9)
+
+        XCTAssertLessThan(bl.x, bc.x)
+        XCTAssertLessThan(bc.x, br.x)
+        XCTAssertEqual(bl.y, bc.y, accuracy: 0.001)
+        XCTAssertEqual(bc.y, br.y, accuracy: 0.001)
+        XCTAssertGreaterThan(bc.y, mc.y)
+        XCTAssertGreaterThan(mc.y, tl.y)
+        XCTAssertEqual(tl.x, bl.x, accuracy: 0.001)
+        XCTAssertEqual(tr.x, br.x, accuracy: 0.001)
+        XCTAssertEqual(tl.y, tr.y, accuracy: 0.001)
     }
 
     // MARK: - 5. Semantic Subtitle & Chapter Search + Fast MKV Index
