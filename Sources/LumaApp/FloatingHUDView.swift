@@ -574,11 +574,25 @@ private struct BottomControlHUDView: View {
     let onStartAISubtitles: () -> Void
     let onStartAITranslate: () -> Void
 
-    @State private var showVideoEnhancements = false
-    @State private var showAudioMixer = false
+    @State private var showStudioPopover = false
 
     var body: some View {
-        VStack(spacing: 10) {
+        let studioActive = showStudioPopover ||
+            session.videoEnhancements != .default ||
+            session.scalingMode == .metalFX ||
+            session.aspectRatioMode != .original ||
+            session.audioMixerState.preset != .bypass ||
+            session.audioMixerState.nightModeDRC ||
+            session.skipSilenceEnabled
+        let moreActive = hudModel.showSubtitleSearch ||
+            hudModel.showExportSheet ||
+            hudModel.showWatchPartyPopover ||
+            session.watchParty.role != .idle ||
+            hudModel.showStatsOverlay ||
+            hudModel.showColorScopes ||
+            session.loopStart != nil
+
+        VStack(spacing: 9) {
             ScrubTimelineRow(
                 session: session,
                 showRemainingTime: $showRemainingTime,
@@ -596,19 +610,15 @@ private struct BottomControlHUDView: View {
 
                 VolumeControlsView(session: session, onUserInteraction: onUserInteraction)
 
-                Spacer()
+                Spacer(minLength: 10)
 
-                HStack(spacing: 4) {
+                HStack(spacing: 6) {
                     SpeedMenuView(
                         session: session,
                         speedPresets: speedPresets,
                         onUserInteraction: onUserInteraction
                     )
-                    ScalingMenuView(
-                        session: session,
-                        onUserInteraction: onUserInteraction,
-                        onSelectAspectRatio: onSelectAspectRatio
-                    )
+
                     TracksMenuView(
                         session: session,
                         hudModel: hudModel,
@@ -621,68 +631,20 @@ private struct BottomControlHUDView: View {
 
                     Button {
                         onUserInteraction()
-                        showVideoEnhancements.toggle()
+                        showStudioPopover.toggle()
                     } label: {
-                        Image(systemName: "wand.and.stars")
+                        Image(systemName: "slider.horizontal.3")
                             .font(.system(size: 12.5))
                     }
-                    .buttonStyle(MetalIconButtonStyle(
-                        size: 29,
-                        isActive: showVideoEnhancements || session.videoEnhancements != .default || session.scalingMode == .metalFX
-                    ))
-                    .help("Video Shaders, MetalFX & Auto-Crop")
-                    .popover(isPresented: $showVideoEnhancements, arrowEdge: .top) {
-                        VideoEnhancementPopover(session: session, hudModel: hudModel, onUserInteraction: onUserInteraction)
-                    }
-
-                    Button {
-                        onUserInteraction()
-                        showAudioMixer.toggle()
-                    } label: {
-                        Image(systemName: "slider.vertical.3")
-                            .font(.system(size: 12.5))
-                    }
-                    .buttonStyle(MetalIconButtonStyle(
-                        size: 29,
-                        isActive: showAudioMixer || session.audioMixerState.preset != .bypass || session.audioMixerState.nightModeDRC || session.skipSilenceEnabled
-                    ))
-                    .help("Audio Mixer, EQ & Night Mode")
-                    .popover(isPresented: $showAudioMixer, arrowEdge: .top) {
-                        AudioMixerPopover(session: session, hudModel: hudModel, onUserInteraction: onUserInteraction)
-                    }
-
-                    Button {
-                        onUserInteraction()
-                        session.ensureSearchIndexReady()
-                        hudModel.showSubtitleSearch.toggle()
-                    } label: {
-                        Image(systemName: "magnifyingglass")
-                            .font(.system(size: 12.5))
-                    }
-                    .buttonStyle(MetalIconButtonStyle(size: 29, isActive: hudModel.showSubtitleSearch))
-                    .help("Search Subtitles & Chapters (⌘F)")
-
-                    Button {
-                        onUserInteraction()
-                        hudModel.showExportSheet = true
-                    } label: {
-                        Image(systemName: "square.and.arrow.up")
-                            .font(.system(size: 12.5))
-                    }
-                    .buttonStyle(MetalIconButtonStyle(size: 29, isActive: hudModel.showExportSheet))
-                    .help("Export A-B Clip / GIF (⇧⌘E)")
-
-                    Button {
-                        onUserInteraction()
-                        hudModel.showWatchPartyPopover.toggle()
-                    } label: {
-                        Image(systemName: "antenna.radiowaves.left.and.right")
-                            .font(.system(size: 12))
-                    }
-                    .buttonStyle(MetalIconButtonStyle(size: 29, isActive: hudModel.showWatchPartyPopover || session.watchParty.role != .idle))
-                    .help("LAN Watch Together (⌘⇧W)")
-                    .popover(isPresented: $hudModel.showWatchPartyPopover, arrowEdge: .top) {
-                        WatchPartyPopover(session: session, hudModel: hudModel, onUserInteraction: onUserInteraction)
+                    .buttonStyle(MetalIconButtonStyle(size: 29, isActive: studioActive))
+                    .help("Video & Audio FX Studio (Aspect Ratio, Upscaling, EQ)")
+                    .popover(isPresented: $showStudioPopover, arrowEdge: .top) {
+                        CinemaStudioPopover(
+                            session: session,
+                            hudModel: hudModel,
+                            onSelectAspectRatio: onSelectAspectRatio,
+                            onUserInteraction: onUserInteraction
+                        )
                     }
 
                     Button {
@@ -690,37 +652,109 @@ private struct BottomControlHUDView: View {
                         hudModel.isPlaylistVisible.toggle()
                     } label: {
                         Image(systemName: "list.bullet")
-                            .font(.system(size: 13, weight: .medium))
+                            .font(.system(size: 12.5, weight: .medium))
                     }
                     .buttonStyle(MetalIconButtonStyle(size: 29, isActive: hudModel.isPlaylistVisible))
                     .help("Playlist (P)")
 
-                    Button {
-                        onUserInteraction()
-                        onCaptureScreenshot()
+                    Menu {
+                        Button {
+                            onUserInteraction()
+                            session.ensureSearchIndexReady()
+                            hudModel.showSubtitleSearch.toggle()
+                        } label: {
+                            Label("Search Subtitles & Chapters (⌘F)", systemImage: "magnifyingglass")
+                        }
+
+                        Button {
+                            onUserInteraction()
+                            hudModel.showExportSheet = true
+                        } label: {
+                            Label("Export A-B Clip / GIF… (⇧⌘E)", systemImage: "square.and.arrow.up")
+                        }
+
+                        Button {
+                            onUserInteraction()
+                            DispatchQueue.main.async {
+                                hudModel.showWatchPartyPopover.toggle()
+                            }
+                        } label: {
+                            Label(
+                                session.watchParty.role == .idle ? "LAN Watch Together… (⌘⇧W)" : "LAN Watch Together (Active)",
+                                systemImage: "antenna.radiowaves.left.and.right"
+                            )
+                        }
+
+                        Button {
+                            onUserInteraction()
+                            onCaptureScreenshot()
+                        } label: {
+                            Label("Save Screenshot (⌘S)", systemImage: "camera")
+                        }
+
+                        Divider()
+
+                        Menu("A-B Loop & Frame Step") {
+                            Button(session.loopStart == nil ? "Mark Loop A (L)" : (session.loopEnd == nil ? "Mark Loop B (L)" : "Clear Loop (L)")) {
+                                session.toggleABLoop()
+                            }
+                            if session.loopStart != nil {
+                                Button("Clear A-B Loop") { session.clearABLoop() }
+                            }
+                            Divider()
+                            Button("Step Forward (.)") { session.stepForwardFrame() }
+                            Button("Step Backward (,)") { session.stepBackwardFrame() }
+                        }
+
+                        Divider()
+
+                        Button {
+                            onUserInteraction()
+                            hudModel.showStatsOverlay.toggle()
+                        } label: {
+                            if hudModel.showStatsOverlay {
+                                Label("Pipeline Stats (I)", systemImage: "checkmark")
+                            } else {
+                                Text("Pipeline Stats (I)")
+                            }
+                        }
+
+                        Button {
+                            onUserInteraction()
+                            hudModel.showColorScopes.toggle()
+                            session.requestImmediateRedraw()
+                        } label: {
+                            if hudModel.showColorScopes {
+                                Label("Real-Time GPU Color Scopes (⌥I)", systemImage: "checkmark")
+                            } else {
+                                Text("Real-Time GPU Color Scopes (⌥I)")
+                            }
+                        }
                     } label: {
-                        Image(systemName: "camera")
+                        Image(systemName: "ellipsis.circle")
                             .font(.system(size: 13))
+                            .foregroundStyle(moreActive ? Color.orange : .white.opacity(0.9))
+                            .frame(width: 29, height: 29)
                     }
-                    .buttonStyle(MetalIconButtonStyle(size: 29))
-                    .help("Screenshot (⌘S)")
+                    .menuStyle(.borderlessButton)
+                    .menuIndicator(.hidden)
+                    .fixedSize()
+                    .help("More Tools (Search, Clip Export, Watch Together, Stats)")
+                    .popover(isPresented: $hudModel.showWatchPartyPopover, arrowEdge: .top) {
+                        WatchPartyPopover(session: session, hudModel: hudModel, onUserInteraction: onUserInteraction)
+                    }
+
+                    Rectangle()
+                        .fill(.white.opacity(0.14))
+                        .frame(width: 1, height: 16)
+                        .padding(.horizontal, 2)
 
                     Button(action: onTogglePiP) {
                         Image(systemName: "pip.enter")
-                            .font(.system(size: 13))
+                            .font(.system(size: 12.5))
                     }
                     .buttonStyle(MetalIconButtonStyle(size: 29, isActive: hudModel.isPiPActive))
                     .help("Picture in Picture (⌥⌘P)")
-
-                    Button {
-                        onUserInteraction()
-                        hudModel.showStatsOverlay.toggle()
-                    } label: {
-                        Image(systemName: hudModel.showStatsOverlay ? "gauge.with.dots.needle.67percent" : "info.circle")
-                            .font(.system(size: 13))
-                    }
-                    .buttonStyle(MetalIconButtonStyle(size: 29, isActive: hudModel.showStatsOverlay))
-                    .help("Pipeline Stats (I) / Color Scopes (⌥I)")
 
                     Button {
                         onUserInteraction()
@@ -734,10 +768,10 @@ private struct BottomControlHUDView: View {
                 }
             }
         }
-        .padding(.horizontal, 18)
-        .padding(.top, 11)
-        .padding(.bottom, 12)
-        .frame(maxWidth: 860)
+        .padding(.horizontal, 16)
+        .padding(.top, 10)
+        .padding(.bottom, 11)
+        .frame(maxWidth: 740)
         .brushedMetalSurface(.panel, cornerRadius: 20, translucent: true)
     }
 }
@@ -882,75 +916,6 @@ private struct SpeedMenuView: View {
     }
 }
 
-private struct ScalingMenuView: View {
-    @Bindable var session: MediaSession
-    let onUserInteraction: () -> Void
-    let onSelectAspectRatio: ((VideoAspectRatioMode) -> Void)?
-
-    var body: some View {
-        Menu {
-            Menu("Aspect Ratio (\(session.aspectRatioMode.shortName))") {
-                ForEach(VideoAspectRatioMode.allCases) { mode in
-                    Button {
-                        onUserInteraction()
-                        if let onSelectAspectRatio {
-                            onSelectAspectRatio(mode)
-                        } else {
-                            session.setAspectRatioMode(mode)
-                        }
-                    } label: {
-                        if session.aspectRatioMode == mode {
-                            Label(mode.displayName, systemImage: "checkmark")
-                        } else {
-                            Text(mode.displayName)
-                        }
-                    }
-                }
-            }
-
-            Section("Metal Upscaling") {
-                ForEach(VideoScalingMode.allCases) { mode in
-                    Button {
-                        onUserInteraction()
-                        session.setScalingMode(mode)
-                    } label: {
-                        if session.scalingMode == mode {
-                            Label(mode.displayName, systemImage: "checkmark")
-                        } else {
-                            Text(mode.displayName)
-                        }
-                    }
-                }
-            }
-
-            Section("A-B Loop") {
-                Button(session.loopStart == nil ? "Mark Loop A (L)" : (session.loopEnd == nil ? "Mark Loop B (L)" : "Clear Loop (L)")) {
-                    session.toggleABLoop()
-                }
-                if session.loopStart != nil {
-                    Button("Clear A-B Loop") {
-                        session.clearABLoop()
-                    }
-                }
-            }
-
-            Section("Frame Step") {
-                Button("Step Forward (.)") { session.stepForwardFrame() }
-                Button("Step Backward (,)") { session.stepBackwardFrame() }
-            }
-        } label: {
-            Image(systemName: "slider.horizontal.3")
-                .font(.system(size: 13))
-                .foregroundStyle(.white.opacity(0.9))
-                .frame(width: 28, height: 28)
-        }
-        .menuStyle(.borderlessButton)
-        .menuIndicator(.hidden)
-        .fixedSize()
-        .help("Aspect Ratio (R), Scaling & Loop Settings")
-    }
-}
-
 private struct TracksMenuView: View {
     @Bindable var session: MediaSession
     @Bindable var hudModel: HUDVisibilityModel
@@ -986,6 +951,16 @@ private struct TracksMenuView: View {
             }
 
             Section("Subtitles") {
+                Button {
+                    onUserInteraction()
+                    session.ensureSearchIndexReady()
+                    hudModel.showSubtitleSearch = true
+                } label: {
+                    Label("Search Subtitles & Chapters… (⌘F)", systemImage: "magnifyingglass")
+                }
+
+                Divider()
+
                 Button {
                     onUserInteraction()
                     session.selectSubtitleTrack(id: -1)

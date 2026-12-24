@@ -1,125 +1,194 @@
 import LumaCore
 import SwiftUI
 
-struct VideoEnhancementPopover: View {
+enum StudioPopoverTab: String, CaseIterable, Identifiable {
+    case video = "Video"
+    case audio = "Audio"
+    var id: String { rawValue }
+}
+
+/// Unified Video (Aspect Ratio, Upscaling, Crop, Scopes, Shaders) & Audio (Presets, DRC, EQ) studio popover.
+struct CinemaStudioPopover: View {
     @Bindable var session: MediaSession
     @Bindable var hudModel: HUDVisibilityModel
+    let onSelectAspectRatio: ((VideoAspectRatioMode) -> Void)?
+    let onUserInteraction: () -> Void
+
+    @State private var selectedTab: StudioPopoverTab = .video
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 11) {
+            HStack {
+                Picker("", selection: $selectedTab) {
+                    ForEach(StudioPopoverTab.allCases) { tab in
+                        Text(tab.rawValue).tag(tab)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .frame(width: 150)
+
+                Spacer()
+
+                if selectedTab == .video {
+                    Button("Reset") {
+                        onUserInteraction()
+                        session.updateVideoEnhancements(.default)
+                        if let onSelectAspectRatio {
+                            onSelectAspectRatio(.original)
+                        } else {
+                            session.setAspectRatioMode(.original)
+                        }
+                    }
+                    .buttonStyle(MetalActionButtonStyle(prominent: false))
+                    .controlSize(.small)
+                } else {
+                    Button("Bypass") {
+                        onUserInteraction()
+                        session.applyAudioPreset(.bypass)
+                    }
+                    .buttonStyle(MetalActionButtonStyle(prominent: false))
+                    .controlSize(.small)
+                }
+            }
+
+            EtchedMetalDivider()
+
+            if selectedTab == .video {
+                VideoStudioSection(
+                    session: session,
+                    hudModel: hudModel,
+                    onSelectAspectRatio: onSelectAspectRatio,
+                    onUserInteraction: onUserInteraction
+                )
+            } else {
+                AudioStudioSection(
+                    session: session,
+                    hudModel: hudModel,
+                    onUserInteraction: onUserInteraction
+                )
+            }
+        }
+        .foregroundStyle(.white.opacity(0.92))
+        .padding(14)
+        .frame(width: 348)
+        .background(Color(white: 0.11).opacity(0.85))
+        .preferredColorScheme(.dark)
+        .onAppear { hudModel.activePopoverCount += 1 }
+        .onDisappear { hudModel.activePopoverCount = max(0, hudModel.activePopoverCount - 1) }
+    }
+}
+
+private struct VideoStudioSection: View {
+    @Bindable var session: MediaSession
+    @Bindable var hudModel: HUDVisibilityModel
+    let onSelectAspectRatio: ((VideoAspectRatioMode) -> Void)?
     let onUserInteraction: () -> Void
 
     var body: some View {
         let enh = session.videoEnhancements
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Label("Video Shaders & Crop", systemImage: "wand.and.stars")
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(.white)
+                Text("Aspect Ratio")
+                    .font(.system(size: 11.5, weight: .medium))
+                    .foregroundStyle(.white.opacity(0.75))
                 Spacer()
-                Button("Reset") {
+                Picker("", selection: Binding(
+                    get: { session.aspectRatioMode },
+                    set: { mode in
+                        onUserInteraction()
+                        if let onSelectAspectRatio {
+                            onSelectAspectRatio(mode)
+                        } else {
+                            session.setAspectRatioMode(mode)
+                        }
+                    }
+                )) {
+                    ForEach(VideoAspectRatioMode.allCases) { mode in
+                        Text(mode.displayName).tag(mode)
+                    }
+                }
+                .labelsHidden()
+                .frame(width: 155)
+            }
+
+            HStack {
+                Text("Upscaling")
+                    .font(.system(size: 11.5, weight: .medium))
+                    .foregroundStyle(.white.opacity(0.75))
+                Spacer()
+                Picker("", selection: Binding(
+                    get: { session.scalingMode },
+                    set: { mode in
+                        onUserInteraction()
+                        session.setScalingMode(mode)
+                    }
+                )) {
+                    ForEach(VideoScalingMode.allCases) { mode in
+                        if mode != .metalFX || MetalVideoRenderer.isMetalFXSupported {
+                            Text(mode.shortName).tag(mode)
+                        }
+                    }
+                }
+                .labelsHidden()
+                .frame(width: 155)
+            }
+
+            Toggle(isOn: Binding(
+                get: { enh.autoCropBlackBars },
+                set: { enabled in
                     onUserInteraction()
-                    session.updateVideoEnhancements(.default)
+                    var next = enh
+                    next.autoCropBlackBars = enabled
+                    session.updateVideoEnhancements(next)
                 }
-                .buttonStyle(MetalActionButtonStyle(prominent: false))
-                .controlSize(.small)
-            }
-
-            EtchedMetalDivider()
-
-            VStack(alignment: .leading, spacing: 8) {
-                HStack {
-                    Text("Upscaling")
-                        .font(.system(size: 11.5, weight: .medium))
-                        .foregroundStyle(.white.opacity(0.75))
-                    Spacer()
-                    Picker("", selection: Binding(
-                        get: { session.scalingMode },
-                        set: { mode in
-                            onUserInteraction()
-                            session.setScalingMode(mode)
-                        }
-                    )) {
-                        ForEach(VideoScalingMode.allCases) { mode in
-                            if mode != .metalFX || MetalVideoRenderer.isMetalFXSupported {
-                                Text(mode.shortName).tag(mode)
-                            }
-                        }
-                    }
-                    .labelsHidden()
-                    .frame(width: 140)
-                }
-
-                Toggle(isOn: Binding(
-                    get: { enh.autoCropBlackBars },
-                    set: { enabled in
-                        onUserInteraction()
-                        var next = enh
-                        next.autoCropBlackBars = enabled
-                        session.updateVideoEnhancements(next)
-                    }
-                )) {
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text("Auto Cinema Black-Bar Crop")
-                            .font(.system(size: 12))
-                        if enh.autoCropBlackBars && session.autoCropRect != .full {
-                            Text(String(format: "Cropped %.0f%% × %.0f%%", session.autoCropRect.width * 100, session.autoCropRect.height * 100))
-                                .font(.system(size: 10, design: .monospaced))
-                                .foregroundStyle(.orange)
-                        }
-                    }
-                }
-                .toggleStyle(.switch)
-                .controlSize(.small)
-
-                Toggle(isOn: Binding(
-                    get: { hudModel.showColorScopes },
-                    set: { enabled in
-                        onUserInteraction()
-                        hudModel.showColorScopes = enabled
-                        session.requestImmediateRedraw()
-                    }
-                )) {
-                    Text("Real-Time Luma / RGB Scopes (⌥I)")
+            )) {
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("Auto Cinema Black-Bar Crop")
                         .font(.system(size: 12))
+                    if enh.autoCropBlackBars && session.autoCropRect != .full {
+                        Text(String(format: "Cropped %.0f%% × %.0f%%", session.autoCropRect.width * 100, session.autoCropRect.height * 100))
+                            .font(.system(size: 10, design: .monospaced))
+                            .foregroundStyle(.orange)
+                    }
                 }
-                .toggleStyle(.switch)
-                .controlSize(.small)
             }
+            .toggleStyle(.switch)
+            .controlSize(.small)
+
+            Toggle(isOn: Binding(
+                get: { hudModel.showColorScopes },
+                set: { enabled in
+                    onUserInteraction()
+                    hudModel.showColorScopes = enabled
+                    session.requestImmediateRedraw()
+                }
+            )) {
+                Text("Real-Time Luma / RGB Scopes (⌥I)")
+                    .font(.system(size: 12))
+            }
+            .toggleStyle(.switch)
+            .controlSize(.small)
 
             EtchedMetalDivider()
 
-            shaderSliderRow(
-                title: "8-Bit Deband",
-                value: enh.debandStrength
-            ) { val in
+            shaderSliderRow(title: "8-Bit Deband", value: enh.debandStrength) { val in
                 var next = enh
                 next.debandStrength = val
                 session.updateVideoEnhancements(next)
             }
 
-            shaderSliderRow(
-                title: "CAS Sharpen",
-                value: enh.casSharpness
-            ) { val in
+            shaderSliderRow(title: "CAS Sharpen", value: enh.casSharpness) { val in
                 var next = enh
                 next.casSharpness = val
                 session.updateVideoEnhancements(next)
             }
 
-            shaderSliderRow(
-                title: "Anime Line Restore",
-                value: enh.animeRestoreStrength
-            ) { val in
+            shaderSliderRow(title: "Anime Line Restore", value: enh.animeRestoreStrength) { val in
                 var next = enh
                 next.animeRestoreStrength = val
                 session.updateVideoEnhancements(next)
             }
         }
-        .foregroundStyle(.white.opacity(0.9))
-        .padding(14)
-        .frame(width: 310)
-        .background(Color(white: 0.11).opacity(0.85))
-        .preferredColorScheme(.dark)
-        .onAppear { hudModel.activePopoverCount += 1 }
-        .onDisappear { hudModel.activePopoverCount = max(0, hudModel.activePopoverCount - 1) }
     }
 
     private func shaderSliderRow(
@@ -152,7 +221,7 @@ struct VideoEnhancementPopover: View {
     }
 }
 
-struct AudioMixerPopover: View {
+private struct AudioStudioSection: View {
     @Bindable var session: MediaSession
     @Bindable var hudModel: HUDVisibilityModel
     let onUserInteraction: () -> Void
@@ -160,19 +229,6 @@ struct AudioMixerPopover: View {
     var body: some View {
         let state = session.audioMixerState
         VStack(alignment: .leading, spacing: 11) {
-            HStack {
-                Label("Cinema Audio Mixer", systemImage: "slider.vertical.3")
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(.white)
-                Spacer()
-                Button("Bypass") {
-                    onUserInteraction()
-                    session.applyAudioPreset(.bypass)
-                }
-                .buttonStyle(MetalActionButtonStyle(prominent: false))
-                .controlSize(.small)
-            }
-
             HStack(spacing: 6) {
                 ForEach(AudioPreset.allCases) { preset in
                     let active = (state.preset == preset)
@@ -327,13 +383,6 @@ struct AudioMixerPopover: View {
                 }
             }
         }
-        .foregroundStyle(.white.opacity(0.9))
-        .padding(14)
-        .frame(width: 360)
-        .background(Color(white: 0.11).opacity(0.85))
-        .preferredColorScheme(.dark)
-        .onAppear { hudModel.activePopoverCount += 1 }
-        .onDisappear { hudModel.activePopoverCount = max(0, hudModel.activePopoverCount - 1) }
     }
 
     private func mixSlider(_ title: String, value: Float, range: ClosedRange<Float>, onChange: @escaping (Float) -> Void) -> some View {
