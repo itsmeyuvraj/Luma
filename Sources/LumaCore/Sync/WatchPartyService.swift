@@ -495,6 +495,8 @@ public final class WatchPartyService: @unchecked Sendable {
     private var pingSeq: UInt64 = 0
     private var stateSeq: UInt64 = 0
     private var pendingPings: [UInt64: Double] = [:]
+    private var activePINLocked: String?
+    private var roleLocked: WatchPartyRole = .idle
     private var isApplyingRemoteCommand = false
     private var currentlyNudged = false
 
@@ -527,13 +529,30 @@ public final class WatchPartyService: @unchecked Sendable {
         clientConnection = nil
         pendingPings.removeAll()
         currentlyNudged = false
+        roleLocked = .idle
+        activePINLocked = nil
+        let timer = heartbeatTimer
+        heartbeatTimer = nil
         lock.unlock()
 
-        heartbeatTimer?.invalidate()
-        heartbeatTimer = nil
+        if let timer {
+            if Thread.isMainThread {
+                timer.invalidate()
+            } else {
+                let box = UncheckedTimerBox(timer)
+                DispatchQueue.main.async {
+                    box.timer.invalidate()
+                }
+            }
+        }
         for c in hostConns { c.close() }
         clientConn?.close()
         transport.stopAll()
+    }
+
+    private struct UncheckedTimerBox: @unchecked Sendable {
+        let timer: Timer
+        init(_ timer: Timer) { self.timer = timer }
     }
 
     public func hostRoom(roomName: String? = nil, pin: String? = nil) {
@@ -545,6 +564,10 @@ public final class WatchPartyService: @unchecked Sendable {
 
         do {
             try transport.startAdvertising(roomName: title)
+            lock.lock()
+            roleLocked = .hosting
+            activePINLocked = normalizedPin
+            lock.unlock()
             DispatchQueue.main.async {
                 self.role = .hosting
                 self.roomName = title
@@ -560,10 +583,26 @@ public final class WatchPartyService: @unchecked Sendable {
     }
 
     public func startDiscovery() {
+        lock.lock()
+        let isIdle = (roleLocked == .idle)
+        lock.unlock()
         transport.startBrowsing()
         DispatchQueue.main.async {
-            if self.role == .idle {
+            if isIdle && self.statusMessage.isEmpty {
                 self.statusMessage = "Scanning LAN for Luma rooms…"
+            }
+        }
+    }
+
+    public func stopDiscoveryIfIdle() {
+        lock.lock()
+        let isIdle = (roleLocked == .idle)
+        lock.unlock()
+        guard isIdle else { return }
+        transport.stopAll()
+        DispatchQueue.main.async {
+            if self.role == .idle && self.statusMessage == "Scanning LAN for Luma rooms…" {
+                self.statusMessage = ""
             }
         }
     }
@@ -585,17 +624,20 @@ public final class WatchPartyService: @unchecked Sendable {
 
         lock.lock()
         clientConnection = conn
+        roleLocked = .joined
+        activePINLocked = pin
         lock.unlock()
 
         conn.onMessage = { [weak self] msg in
             self?.handleClientMessage(msg)
         }
         conn.onDisconnect = { [weak self] in
-            DispatchQueue.main.async {
-                guard let self, self.role == .joined else { return }
-                self.leaveRoom()
-                self.statusMessage = "Disconnected from host."
-            }
+            guard let self else { return }
+            self.lock.lock()
+            let wasJoined = (self.roleLocked == .joined)
+            self.lock.unlock()
+            guard wasJoined else { return }
+            self.leaveRoom(statusMessage: "Disconnected from host.")
         }
 
         DispatchQueue.main.async {
@@ -614,7 +656,7 @@ public final class WatchPartyService: @unchecked Sendable {
         ))
     }
 
-    public func leaveRoom() {
+    public func leaveRoom(statusMessage: String = "") {
         tearDownTransportsSync()
 
         DispatchQueue.main.async { [weak self] in
@@ -625,29 +667,31 @@ public final class WatchPartyService: @unchecked Sendable {
             self.connectedPeers = []
             self.lastRTTMs = 0
             self.lastDriftMs = 0
-            self.statusMessage = ""
+            self.statusMessage = statusMessage
         }
     }
 
     /// Broadcasts local user playback actions when acting as room host.
     public func broadcastHostPlayPause(isPlaying: Bool, currentPTS: Double, rate: Double) {
         lock.lock()
+        let isHosting = (roleLocked == .hosting)
         let conns = Array(hostConnections.values)
         let suppress = isApplyingRemoteCommand
         stateSeq &+= 1
         let seq = stateSeq
         lock.unlock()
-        guard role == .hosting, !suppress, !conns.isEmpty else { return }
+        guard isHosting, !suppress, !conns.isEmpty else { return }
         let pkt = WatchPartyMessage.state(isPlaying: isPlaying, mediaPTS: currentPTS, rate: rate, seq: seq)
         for c in conns { c.send(pkt) }
     }
 
     public func broadcastHostSeek(targetPTS: Double, isPlaying: Bool, rate: Double) {
         lock.lock()
+        let isHosting = (roleLocked == .hosting)
         let conns = Array(hostConnections.values)
         let suppress = isApplyingRemoteCommand
         lock.unlock()
-        guard role == .hosting, !suppress, !conns.isEmpty else { return }
+        guard isHosting, !suppress, !conns.isEmpty else { return }
         let pkt = WatchPartyMessage.seek(targetPTS: targetPTS, isPlaying: isPlaying, rate: rate)
         for c in conns { c.send(pkt) }
     }
@@ -676,7 +720,10 @@ public final class WatchPartyService: @unchecked Sendable {
     private func handleHostMessage(_ msg: WatchPartyMessage, from conn: WatchPartyPeerConnection, connKey: String) {
         switch msg {
         case .hello(_, let peerName, let clientPin, let clientFP):
-            if let requiredPin = activePIN, requiredPin != (clientPin ?? "") {
+            lock.lock()
+            let requiredPin = activePINLocked
+            lock.unlock()
+            if let requiredPin, requiredPin != (clientPin ?? "") {
                 let st = localPlaybackSnapshot()
                 conn.send(.welcome(accepted: false, hostID: localPeerID, hostName: localPeerName, reason: "Incorrect room PIN.", currentPTS: st.pts, isPlaying: st.isPlaying, rate: st.rate))
                 conn.close()
@@ -714,10 +761,7 @@ public final class WatchPartyService: @unchecked Sendable {
         switch msg {
         case .welcome(let accepted, let hostID, let hostName, let reason, let hostPTS, let isPlaying, let rate):
             guard accepted else {
-                DispatchQueue.main.async {
-                    self.leaveRoom()
-                    self.statusMessage = reason ?? "Host rejected connection."
-                }
+                leaveRoom(statusMessage: reason ?? "Host rejected connection.")
                 return
             }
             DispatchQueue.main.async {
@@ -812,7 +856,7 @@ public final class WatchPartyService: @unchecked Sendable {
 
     private func sendHeartbeatTick() {
         lock.lock()
-        let roleSnapshot = role
+        let roleSnapshot = roleLocked
         let clientConn = clientConnection
         let hostConns = Array(hostConnections.values)
         lock.unlock()

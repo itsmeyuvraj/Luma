@@ -195,18 +195,21 @@ final class KeyboardShortcutsWindowController: NSWindowController {
     }
 
     func present(relativeTo parentWindow: NSWindow?) {
+        guard let win = window else { return }
         if let parentWindow {
             let pf = parentWindow.frame
-            if let win = window {
-                let wf = win.frame
-                let x = pf.midX - wf.width * 0.5
-                let y = pf.midY - wf.height * 0.5
-                win.setFrameOrigin(NSPoint(x: x, y: y))
-            }
+            let wf = win.frame
+            let visible = (parentWindow.screen ?? NSScreen.main)?.visibleFrame
+                ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+            let rawX = pf.midX - wf.width * 0.5
+            let rawY = pf.midY - wf.height * 0.5
+            let clampedX = max(visible.minX + 16, min(rawX, visible.maxX - wf.width - 16))
+            let clampedY = max(visible.minY + 16, min(rawY, visible.maxY - wf.height - 16))
+            win.setFrameOrigin(NSPoint(x: clampedX, y: clampedY))
         } else {
-            window?.center()
+            win.center()
         }
         showWindow(nil)
-        window?.makeKeyAndOrderFront(nil)
+        win.makeKeyAndOrderFront(nil)
     }
 }

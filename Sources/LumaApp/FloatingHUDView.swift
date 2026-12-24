@@ -26,8 +26,7 @@ struct FloatingHUDView: View {
     @State private var activeDragTranslation: CGSize = .zero
     @State private var hudSize: CGSize = CGSize(width: 740, height: 94)
     @State private var aiSheetTranslateOnly = false
-    @State private var activeTranslationRequest: PendingTranslationRequest?
-    @State private var translationConfigStorage: Any?
+    @State private var translationState = LiveAITranslationState()
     @State private var recentThumbnails: [String: NSImage] = [:]
 
     private let speedPresets: [Double] = [0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 2.0, 3.0]
@@ -169,23 +168,35 @@ struct FloatingHUDView: View {
                     .transition(.opacity.combined(with: .move(edge: .trailing)))
                 }
 
-                if let toast = hudModel.toastMessage {
+                if let toast = hudModel.toastMessage, !hudModel.isPiPActive {
                     VStack {
+                        if hudModel.showSubtitleSearch {
+                            Spacer()
+                        }
                         Text(toast)
                             .font(.system(size: 12, weight: .semibold))
                             .foregroundStyle(.white.opacity(0.95))
                             .padding(.horizontal, 15)
                             .padding(.vertical, 7)
                             .brushedMetalCapsule(.pill, translucent: true)
-                            .padding(.top, baseOverlayTopOffset)
-                        Spacer()
+                            .padding(.top, hudModel.showSubtitleSearch ? 0 : baseOverlayTopOffset)
+                            .padding(.bottom, hudModel.showSubtitleSearch ? 136 : 0)
+                        if !hudModel.showSubtitleSearch {
+                            Spacer()
+                        }
                     }
-                    .transition(.opacity.combined(with: .move(edge: .top)))
+                    .transition(.opacity.combined(with: .move(edge: hudModel.showSubtitleSearch ? .bottom : .top)))
                     .allowsHitTesting(false)
                 }
 
-                if let aiProgress = session.aiSubtitleProgress {
+                if let aiProgress = session.aiSubtitleProgress, !hudModel.isPiPActive {
+                    let offsetBottom = hudModel.showSubtitleSearch
+                    let stackedOffset = hudModel.toastMessage != nil ? (baseOverlayTopOffset + 40) : baseOverlayTopOffset
+                    let bottomPad: CGFloat = hudModel.toastMessage != nil ? 176 : 136
                     VStack {
+                        if offsetBottom {
+                            Spacer()
+                        }
                         HStack(spacing: 10) {
                             if let pct = aiProgress.fraction {
                                 ProgressView(value: pct, total: 1.0)
@@ -214,13 +225,16 @@ struct FloatingHUDView: View {
                         .padding(.horizontal, 15)
                         .padding(.vertical, 8)
                         .brushedMetalCapsule(.pill, translucent: true)
-                        .padding(.top, hudModel.toastMessage != nil ? (baseOverlayTopOffset + 40) : baseOverlayTopOffset)
-                        Spacer()
+                        .padding(.top, offsetBottom ? 0 : stackedOffset)
+                        .padding(.bottom, offsetBottom ? bottomPad : 0)
+                        if !offsetBottom {
+                            Spacer()
+                        }
                     }
                     .transition(.opacity)
                 }
 
-                if hudModel.showAISubtitleSheet && session.metadata != nil {
+                if hudModel.showAISubtitleSheet && session.metadata != nil && !hudModel.isPiPActive {
                     AISubtitleGeneratorCard(
                         session: session,
                         translateOnlyDefault: aiSheetTranslateOnly,
@@ -241,7 +255,7 @@ struct FloatingHUDView: View {
                     .transition(.scale(scale: 0.96).combined(with: .opacity))
                 }
 
-                if hudModel.showExportSheet && session.metadata != nil {
+                if hudModel.showExportSheet && session.metadata != nil && !hudModel.isPiPActive {
                     ExportSelectionSheet(
                         session: session,
                         onClose: {
@@ -334,35 +348,48 @@ struct FloatingHUDView: View {
         .animation(.easeInOut(duration: 0.2), value: hudModel.isPlaylistVisible)
         .animation(.easeInOut(duration: 0.15), value: hudModel.toastMessage)
         .animation(.easeInOut(duration: 0.15), value: hudModel.showAISubtitleSheet)
+        .onChange(of: hudModel.isPiPActive) { _, isPiP in
+            if isPiP {
+                onHUDFrameChanged?(.zero)
+            }
+        }
+        .onChange(of: session.state) { _, newState in
+            if newState != .playing && session.metadata != nil {
+                onUserInteraction()
+            }
+        }
         .modifier(TranslationRunnerModifier(
-            request: $activeTranslationRequest,
-            configStorage: $translationConfigStorage,
+            translationState: translationState,
             session: session,
             hudModel: hudModel
         ))
         .onAppear {
-            session.onLiveAISeekRestartRequested = { locale, targetLang, saveSRT, newStart in
+            let stateRef = translationState
+            session.onLiveAISeekRestartRequested = { locale, targetLang, bilingual, saveSRT, newStart in
                 let sourceLang = Locale(identifier: locale).language.languageCode?.identifier ?? "en"
-                Task { @MainActor in
-                    if let targetLang {
-                        triggerTranslationRequest(
-                            spokenLocale: locale,
-                            sourceLang: sourceLang,
-                            targetLanguage: targetLang,
-                            translateOnly: false,
-                            bilingualMode: session.secondaryGeneratedLabel != nil,
-                            saveSRT: saveSRT,
-                            startSeconds: newStart
-                        )
-                    }
+                Task { @MainActor [weak stateRef] in
+                    guard let stateRef, let targetLang else { return }
+                    stateRef.trigger(
+                        spokenLocale: locale,
+                        sourceLang: sourceLang,
+                        targetLanguage: targetLang,
+                        translateOnly: false,
+                        bilingualMode: bilingual,
+                        saveSRT: saveSRT,
+                        startSeconds: newStart
+                    )
                 }
             }
-            session.onLiveAICancelled = {
+            session.onLiveAICancelled = { [weak stateRef] in
                 Task { @MainActor in
-                    activeTranslationRequest = nil
-                    translationConfigStorage = nil
+                    stateRef?.activeRequest = nil
+                    stateRef?.configStorage = nil
                 }
             }
+        }
+        .onDisappear {
+            session.onLiveAISeekRestartRequested = nil
+            session.onLiveAICancelled = nil
         }
     }
 
@@ -375,27 +402,15 @@ struct FloatingHUDView: View {
         saveSRT: Bool,
         startSeconds: TimeInterval
     ) {
-        if #available(macOS 15.0, *) {
-            let src = Locale.Language(identifier: sourceLang)
-            let dst = Locale.Language(identifier: targetLanguage)
-            var config = (translationConfigStorage as? TranslationSession.Configuration)
-                ?? TranslationSession.Configuration(source: src, target: dst)
-            if config.source == src && config.target == dst && translationConfigStorage != nil {
-                config.invalidate()
-            } else {
-                config = TranslationSession.Configuration(source: src, target: dst)
-            }
-            activeTranslationRequest = PendingTranslationRequest(
-                spokenLocale: spokenLocale,
-                sourceLanguage: sourceLang,
-                targetLanguage: targetLanguage,
-                translateOnly: translateOnly,
-                bilingualMode: bilingualMode,
-                saveSRT: saveSRT,
-                startSeconds: startSeconds
-            )
-            translationConfigStorage = config
-        }
+        translationState.trigger(
+            spokenLocale: spokenLocale,
+            sourceLang: sourceLang,
+            targetLanguage: targetLanguage,
+            translateOnly: translateOnly,
+            bilingualMode: bilingualMode,
+            saveSRT: saveSRT,
+            startSeconds: startSeconds
+        )
     }
 
     private func startAISubtitleFlow(
@@ -423,6 +438,7 @@ struct FloatingHUDView: View {
         }
 
         if translateOnly, let target = targetLanguage {
+            let hud = hudModel
             session.translateActiveSubtitles(
                 to: target,
                 sourceLanguageID: sourceLang,
@@ -430,13 +446,14 @@ struct FloatingHUDView: View {
                 bilingualMode: bilingualMode
             ) { result in
                 if case .failure(let err) = result {
-                    Task { @MainActor in hudModel.toastMessage = err.localizedDescription }
+                    Task { @MainActor in hud.showToast(err.localizedDescription) }
                 }
             }
         } else {
+            let hud = hudModel
             session.startLiveAISubtitles(speechLocaleID: spokenLocale, saveSRT: saveSRT) { result in
                 if case .failure(let err) = result {
-                    Task { @MainActor in hudModel.toastMessage = err.localizedDescription }
+                    Task { @MainActor in hud.showToast(err.localizedDescription) }
                 }
             }
         }
@@ -567,6 +584,7 @@ private struct BottomControlHUDView: View {
                 showRemainingTime: $showRemainingTime,
                 preferPreviewBelow: preferPreviewBelow,
                 showWaveform: hudModel.showWaveform,
+                onScrubbingChanged: { hudModel.isScrubbingTimeline = $0 },
                 onUserInteraction: onUserInteraction
             )
 
@@ -664,7 +682,7 @@ private struct BottomControlHUDView: View {
                     .buttonStyle(MetalIconButtonStyle(size: 29, isActive: hudModel.showWatchPartyPopover || session.watchParty.role != .idle))
                     .help("LAN Watch Together (⌘⇧W)")
                     .popover(isPresented: $hudModel.showWatchPartyPopover, arrowEdge: .top) {
-                        WatchPartyPopover(session: session, onUserInteraction: onUserInteraction)
+                        WatchPartyPopover(session: session, hudModel: hudModel, onUserInteraction: onUserInteraction)
                     }
 
                     Button {
@@ -1237,7 +1255,11 @@ private struct PlaylistDrawerView: View {
                                 .lineLimit(1)
                             Spacer()
                             Button {
+                                let removingCurrent = isCurrent
                                 playlist.remove(id: item.id)
+                                if removingCurrent, let next = playlist.currentItem {
+                                    onSelect(next)
+                                }
                             } label: {
                                 Image(systemName: "minus.circle")
                                     .font(.system(size: 11))
@@ -1326,6 +1348,7 @@ private struct ScrubTimelineRow: View {
     @Binding var showRemainingTime: Bool
     let preferPreviewBelow: Bool
     var showWaveform: Bool = true
+    var onScrubbingChanged: ((Bool) -> Void)? = nil
     let onUserInteraction: () -> Void
 
     @State private var isDragging = false
@@ -1408,7 +1431,10 @@ private struct ScrubTimelineRow: View {
                 .gesture(
                     DragGesture(minimumDistance: 0)
                         .onChanged { value in
-                            isDragging = true
+                            if !isDragging {
+                                isDragging = true
+                                onScrubbingChanged?(true)
+                            }
                             onUserInteraction()
                             let p = min(1.0, max(0.0, value.location.x / trackWidth))
                             dragProgress = p
@@ -1417,12 +1443,16 @@ private struct ScrubTimelineRow: View {
                         .onEnded { value in
                             let p = min(1.0, max(0.0, value.location.x / trackWidth))
                             isDragging = false
+                            onScrubbingChanged?(false)
                             onUserInteraction()
                             session.seek(to: p * max(0.01, session.duration))
                         }
                 )
             }
             .frame(height: 22)
+            .onDisappear {
+                onScrubbingChanged?(false)
+            }
 
             Button {
                 showRemainingTime.toggle()
@@ -1689,17 +1719,54 @@ private struct PendingTranslationRequest: Equatable {
     let startSeconds: TimeInterval
 }
 
+@Observable
+@MainActor
+private final class LiveAITranslationState {
+    var activeRequest: PendingTranslationRequest?
+    var configStorage: Any?
+
+    func trigger(
+        spokenLocale: String,
+        sourceLang: String,
+        targetLanguage: String,
+        translateOnly: Bool,
+        bilingualMode: Bool,
+        saveSRT: Bool,
+        startSeconds: TimeInterval
+    ) {
+        if #available(macOS 15.0, *) {
+            let src = Locale.Language(identifier: sourceLang)
+            let dst = Locale.Language(identifier: targetLanguage)
+            var config = (configStorage as? TranslationSession.Configuration)
+                ?? TranslationSession.Configuration(source: src, target: dst)
+            if config.source == src && config.target == dst && configStorage != nil {
+                config.invalidate()
+            } else {
+                config = TranslationSession.Configuration(source: src, target: dst)
+            }
+            activeRequest = PendingTranslationRequest(
+                spokenLocale: spokenLocale,
+                sourceLanguage: sourceLang,
+                targetLanguage: targetLanguage,
+                translateOnly: translateOnly,
+                bilingualMode: bilingualMode,
+                saveSRT: saveSRT,
+                startSeconds: startSeconds
+            )
+            configStorage = config
+        }
+    }
+}
+
 private struct TranslationRunnerModifier: ViewModifier {
-    @Binding var request: PendingTranslationRequest?
-    @Binding var configStorage: Any?
+    var translationState: LiveAITranslationState
     let session: MediaSession
     let hudModel: HUDVisibilityModel
 
     func body(content: Content) -> some View {
         if #available(macOS 15.0, *) {
             content.modifier(AvailableTranslationRunner(
-                request: $request,
-                configStorage: $configStorage,
+                translationState: translationState,
                 session: session,
                 hudModel: hudModel
             ))
@@ -1711,16 +1778,15 @@ private struct TranslationRunnerModifier: ViewModifier {
 
 @available(macOS 15.0, *)
 private struct AvailableTranslationRunner: ViewModifier {
-    @Binding var request: PendingTranslationRequest?
-    @Binding var configStorage: Any?
+    @Bindable var translationState: LiveAITranslationState
     let session: MediaSession
     let hudModel: HUDVisibilityModel
 
     func body(content: Content) -> some View {
-        let config = configStorage as? TranslationSession.Configuration
+        let config = translationState.configStorage as? TranslationSession.Configuration
 
         content.translationTask(config) { translationSession in
-            guard let req = request else { return }
+            guard let req = translationState.activeRequest else { return }
             do {
                 if req.translateOnly {
                     let sourceCues = try await session.prepareSourceCuesForTranslation()
@@ -1762,7 +1828,7 @@ private struct AvailableTranslationRunner: ViewModifier {
                         )
                     }
                     await MainActor.run {
-                        hudModel.toastMessage = "Ready: \(label)"
+                        hudModel.showToast("Ready: \(label)")
                     }
                 } else {
                     guard let mediaURL = session.metadata?.url else { return }
@@ -1770,6 +1836,7 @@ private struct AvailableTranslationRunner: ViewModifier {
                     let gen = session.configureLiveAIMetadata(
                         speechLocaleID: req.spokenLocale,
                         targetLanguage: req.targetLanguage,
+                        bilingualMode: req.bilingualMode,
                         saveSRT: req.saveSRT,
                         startSeconds: req.startSeconds
                     )
@@ -1889,16 +1956,24 @@ private struct AvailableTranslationRunner: ViewModifier {
                     session.finishLiveAI()
                 }
             } catch is CancellationError {
-                session.setAIProgress(nil)
-            } catch {
-                session.finishLiveAI()
                 await MainActor.run {
-                    hudModel.toastMessage = error.localizedDescription
+                    if translationState.activeRequest?.id == req.id {
+                        session.setAIProgress(nil)
+                    }
+                }
+            } catch {
+                await MainActor.run {
+                    if translationState.activeRequest?.id == req.id {
+                        session.finishLiveAI()
+                        hudModel.showToast(error.localizedDescription)
+                    }
                 }
             }
             await MainActor.run {
-                request = nil
-                configStorage = nil
+                if translationState.activeRequest?.id == req.id {
+                    translationState.activeRequest = nil
+                    translationState.configStorage = nil
+                }
             }
         }
     }
@@ -1913,11 +1988,18 @@ private struct AISubtitleGeneratorCard: View {
     @State private var speechLocales: [LanguageOption] = []
     @State private var translationTargets: [LanguageOption] = []
     @State private var selectedSpeechLocale: String = "en-US"
+    @State private var selectedTranslationSource: String = "en"
     @State private var selectedTargetLang: String = ""
     @State private var translateOnly: Bool = false
     @State private var bilingualMode: Bool = false
     @State private var saveSRTFile: Bool = true
     @State private var isLoadingLocales: Bool = true
+
+    private var hasSameSourceAndTarget: Bool {
+        guard translateOnly, !selectedTargetLang.isEmpty else { return false }
+        return Locale.Language(identifier: selectedTranslationSource).minimalIdentifier
+            == Locale.Language(identifier: selectedTargetLang).minimalIdentifier
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -1959,13 +2041,22 @@ private struct AISubtitleGeneratorCard: View {
                             .font(.system(size: 12))
                             .foregroundStyle(.white.opacity(0.8))
                             .frame(width: 115, alignment: .leading)
-                        Picker("", selection: $selectedSpeechLocale) {
-                            ForEach(speechLocales) { loc in
-                                Text(loc.isInstalled ? "\(loc.displayName) ✓" : loc.displayName)
-                                    .tag(loc.id)
+                        if translateOnly {
+                            Picker("", selection: $selectedTranslationSource) {
+                                ForEach(translationTargets) { lang in
+                                    Text(lang.displayName).tag(lang.id)
+                                }
                             }
+                            .labelsHidden()
+                        } else {
+                            Picker("", selection: $selectedSpeechLocale) {
+                                ForEach(speechLocales) { loc in
+                                    Text(loc.isInstalled ? "\(loc.displayName) ✓" : loc.displayName)
+                                        .tag(loc.id)
+                                }
+                            }
+                            .labelsHidden()
                         }
-                        .labelsHidden()
                     }
 
                     HStack {
@@ -2003,10 +2094,11 @@ private struct AISubtitleGeneratorCard: View {
                     .buttonStyle(MetalActionButtonStyle(prominent: false))
                 Button(translateOnly ? "Translate" : "Generate Subtitles") {
                     let target = selectedTargetLang.isEmpty ? nil : selectedTargetLang
-                    onStart(selectedSpeechLocale, target, translateOnly, bilingualMode && target != nil, saveSRTFile)
+                    let src = translateOnly ? selectedTranslationSource : selectedSpeechLocale
+                    onStart(src, target, translateOnly, bilingualMode && target != nil, saveSRTFile)
                 }
                 .buttonStyle(MetalActionButtonStyle(prominent: true))
-                .disabled(isLoadingLocales || (translateOnly && selectedTargetLang.isEmpty))
+                .disabled(isLoadingLocales || (translateOnly && (selectedTargetLang.isEmpty || hasSameSourceAndTarget)))
             }
         }
         .padding(20)
@@ -2015,18 +2107,45 @@ private struct AISubtitleGeneratorCard: View {
         .task {
             translateOnly = translateOnlyDefault && session.hasTranslatableTextSubtitles
             let speech = await SubtitleAIService.supportedTranscriptionLocales()
-            let targets = await SubtitleAIService.supportedTranslationTargets(from: "en")
+            let subLang = session.metadata?.subtitleTracks.first(where: { $0.id == session.selectedSubtitleTrackID })?.language
+            let initialSource = subLang.map { Locale.Language(identifier: $0).minimalIdentifier } ?? "en"
+            let targets = await SubtitleAIService.supportedTranslationTargets(from: initialSource)
             speechLocales = speech
             translationTargets = targets
+            if let matchedSrc = targets.first(where: { $0.id == initialSource }) {
+                selectedTranslationSource = matchedSrc.id
+            } else if let en = targets.first(where: { $0.id == "en" }) ?? targets.first {
+                selectedTranslationSource = en.id
+            }
             if let preferred = speech.first(where: { $0.id == "en-US" || $0.id == "en_US" }) {
                 selectedSpeechLocale = preferred.id
             } else if let first = speech.first {
                 selectedSpeechLocale = first.id
             }
-            if translateOnly, let es = targets.first(where: { $0.id == "es" }) ?? targets.first {
-                selectedTargetLang = es.id
+            if translateOnly {
+                if let picked = targets.first(where: { $0.id != selectedTranslationSource && $0.id == "es" })
+                    ?? targets.first(where: { $0.id != selectedTranslationSource })
+                    ?? targets.first {
+                    selectedTargetLang = picked.id
+                }
             }
             isLoadingLocales = false
+        }
+        .onChange(of: translateOnly) { _, isTranslateOnly in
+            if isTranslateOnly, selectedTargetLang.isEmpty || hasSameSourceAndTarget {
+                if let picked = translationTargets.first(where: { $0.id != selectedTranslationSource && $0.id == "es" })
+                    ?? translationTargets.first(where: { $0.id != selectedTranslationSource }) {
+                    selectedTargetLang = picked.id
+                }
+            }
+        }
+        .onChange(of: selectedTranslationSource) { _, newSource in
+            Task {
+                let updated = await SubtitleAIService.supportedTranslationTargets(from: newSource)
+                await MainActor.run {
+                    translationTargets = updated
+                }
+            }
         }
     }
 }

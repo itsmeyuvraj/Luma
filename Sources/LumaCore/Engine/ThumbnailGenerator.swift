@@ -25,7 +25,9 @@ public final class ThumbnailGenerator: @unchecked Sendable {
     private var configuredURL: URL?
     private var configuredTargetWidth: Int = 240
     private var openedURL: URL?
-    private var pendingRequest: (time: TimeInterval, generation: UInt64, completion: @Sendable (TimeInterval, NSImage?) -> Void)?
+    private typealias ThumbnailRequest = (time: TimeInterval, generation: UInt64, completion: @Sendable (TimeInterval, NSImage?) -> Void)
+    private var pendingRequest: ThumbnailRequest?
+    private var queuedRequests: [ThumbnailRequest] = []
     private var isWorkerScheduled = false
 
     public init() {}
@@ -42,6 +44,7 @@ public final class ThumbnailGenerator: @unchecked Sendable {
         configuredURL = url.isFileURL ? url : nil
         configuredTargetWidth = targetWidth
         pendingRequest = nil
+        queuedRequests.removeAll()
         cache.removeAll()
         cacheOrder.removeAll()
         stateLock.unlock()
@@ -58,6 +61,7 @@ public final class ThumbnailGenerator: @unchecked Sendable {
         currentGeneration &+= 1
         configuredURL = nil
         pendingRequest = nil
+        queuedRequests.removeAll()
         let needsWorkerSync = (openedURL != nil || isWorkerScheduled)
         stateLock.unlock()
 
@@ -75,6 +79,7 @@ public final class ThumbnailGenerator: @unchecked Sendable {
 
     public func requestThumbnail(
         at seconds: TimeInterval,
+        coalesce: Bool = true,
         completion: @escaping @Sendable (TimeInterval, NSImage?) -> Void
     ) {
         let bucket = Int(max(0, seconds) / bucketSeconds)
@@ -89,7 +94,15 @@ public final class ThumbnailGenerator: @unchecked Sendable {
         }
 
         let gen = currentGeneration
-        pendingRequest = (seconds, gen, completion)
+        if coalesce {
+            pendingRequest = (seconds, gen, completion)
+        } else {
+            // Keep non-coalesced batch requests (e.g. search drawer visible rows) in FIFO order.
+            if queuedRequests.count >= 24 {
+                queuedRequests.removeFirst()
+            }
+            queuedRequests.append((seconds, gen, completion))
+        }
         let shouldSchedule = !isWorkerScheduled
         if shouldSchedule {
             isWorkerScheduled = true
@@ -211,37 +224,51 @@ public final class ThumbnailGenerator: @unchecked Sendable {
     private func processPendingRequests() {
         while true {
             stateLock.lock()
-            guard let req = pendingRequest else {
+            let req: ThumbnailRequest
+            let isCoalesced: Bool
+            if let pending = pendingRequest {
+                pendingRequest = nil
+                req = pending
+                isCoalesced = true
+            } else if !queuedRequests.isEmpty {
+                req = queuedRequests.removeFirst()
+                isCoalesced = false
+            } else {
                 isWorkerScheduled = false
                 stateLock.unlock()
                 return
             }
-            pendingRequest = nil
             let currentGen = currentGeneration
+            let bucket = Int(max(0, req.time) / bucketSeconds)
+            let cachedHit = cache[bucket]
             stateLock.unlock()
 
             guard req.generation == currentGen else { continue }
+            if let cachedHit {
+                DispatchQueue.main.async {
+                    req.completion(req.time, cachedHit)
+                }
+                continue
+            }
+
             ensureOpenedOnWorker(expectedGeneration: req.generation)
-            let image = decodeFrameImageOnWorker(at: req.time, expectedGeneration: req.generation)
+            let image = decodeFrameImageOnWorker(
+                at: req.time,
+                expectedGeneration: req.generation,
+                abortOnNewPending: isCoalesced
+            )
 
             stateLock.lock()
             let stillValid = (currentGeneration == req.generation)
             if stillValid, let image {
-                let bucket = Int(max(0, req.time) / bucketSeconds)
                 storeInCache(bucket: bucket, image: image)
             }
-            let hasNewer = (pendingRequest != nil)
             stateLock.unlock()
 
             if stillValid {
                 DispatchQueue.main.async {
                     req.completion(req.time, image)
                 }
-            }
-
-            if !hasNewer {
-                // Loop checks pendingRequest once more before clearing isWorkerScheduled.
-                continue
             }
         }
     }
@@ -257,7 +284,11 @@ public final class ThumbnailGenerator: @unchecked Sendable {
         cache[bucket] = image
     }
 
-    private func decodeFrameImageOnWorker(at seconds: TimeInterval, expectedGeneration: UInt64? = nil) -> NSImage? {
+    private func decodeFrameImageOnWorker(
+        at seconds: TimeInterval,
+        expectedGeneration: UInt64? = nil,
+        abortOnNewPending: Bool = true
+    ) -> NSImage? {
         guard let fmt = formatContext,
               let dec = codecContext,
               videoStreamIndex >= 0,
@@ -280,7 +311,7 @@ public final class ThumbnailGenerator: @unchecked Sendable {
         while packetsChecked < 120 {
             if let expectedGeneration {
                 stateLock.lock()
-                let stale = (currentGeneration != expectedGeneration) || (pendingRequest != nil)
+                let stale = (currentGeneration != expectedGeneration) || (abortOnNewPending && pendingRequest != nil)
                 stateLock.unlock()
                 if stale {
                     return nil

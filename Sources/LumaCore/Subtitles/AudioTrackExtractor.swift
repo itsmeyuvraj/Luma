@@ -330,43 +330,47 @@ public enum AudioTrackExtractor {
             try audioFile.write(from: pcmBuf)
         }
 
-        while true {
-            if Task.isCancelled {
-                try? FileManager.default.removeItem(at: outURL)
-                throw AudioExtractionError.cancelled
-            }
-            let readRet = av_read_frame(ctx, pkt)
-            if readRet < 0 { break }
-            defer { av_packet_unref(pkt) }
+        do {
+            while true {
+                if Task.isCancelled {
+                    throw AudioExtractionError.cancelled
+                }
+                let readRet = av_read_frame(ctx, pkt)
+                if readRet < 0 { break }
+                defer { av_packet_unref(pkt) }
 
-            guard pkt.pointee.stream_index == targetStreamIdx else { continue }
+                guard pkt.pointee.stream_index == targetStreamIdx else { continue }
 
-            if totalDuration > 0, pkt.pointee.pts != ff_nopts_value() {
-                let t = Double(pkt.pointee.pts) * streamTB
-                let pct = min(1.0, max(0.0, t / totalDuration))
-                if pct - lastReportedProgress >= 0.05 {
-                    lastReportedProgress = pct
-                    progressHandler?(pct)
+                if totalDuration > 0, pkt.pointee.pts != ff_nopts_value() {
+                    let t = Double(pkt.pointee.pts) * streamTB
+                    let pct = min(1.0, max(0.0, t / totalDuration))
+                    if pct - lastReportedProgress >= 0.05 {
+                        lastReportedProgress = pct
+                        progressHandler?(pct)
+                    }
+                }
+
+                if avcodec_send_packet(openedDec, pkt) >= 0 {
+                    while avcodec_receive_frame(openedDec, frame) >= 0 {
+                        try writeConvertedFrame(frame)
+                        av_frame_unref(frame)
+                    }
                 }
             }
 
-            if avcodec_send_packet(openedDec, pkt) >= 0 {
-                while avcodec_receive_frame(openedDec, frame) >= 0 {
-                    try writeConvertedFrame(frame)
-                    av_frame_unref(frame)
-                }
+            _ = avcodec_send_packet(openedDec, nil)
+            while avcodec_receive_frame(openedDec, frame) >= 0 {
+                try writeConvertedFrame(frame)
+                av_frame_unref(frame)
             }
-        }
+            try writeConvertedFrame(nil)
 
-        _ = avcodec_send_packet(openedDec, nil)
-        while avcodec_receive_frame(openedDec, frame) >= 0 {
-            try writeConvertedFrame(frame)
-            av_frame_unref(frame)
+            progressHandler?(1.0)
+            return outURL
+        } catch {
+            try? FileManager.default.removeItem(at: outURL)
+            throw error
         }
-        try writeConvertedFrame(nil)
-
-        progressHandler?(1.0)
-        return outURL
     }
 
     /// Streams downsampled 8kHz mono audio in background bursts to build a ~1,000-bucket RMS amplitude

@@ -179,6 +179,8 @@ typedef struct FFAtomicInt64 {
 void ff_atomic_i64_init(FFAtomicInt64 *a, int64_t initial);
 int64_t ff_atomic_i64_load_acquire(const FFAtomicInt64 *a);
 void ff_atomic_i64_store_release(FFAtomicInt64 *a, int64_t val);
+int64_t ff_atomic_i64_fetch_add(FFAtomicInt64 *a, int64_t delta);
+int64_t ff_atomic_i64_exchange(FFAtomicInt64 *a, int64_t val);
 
 int ff_export_lossless_clip(
     const char *input_path,

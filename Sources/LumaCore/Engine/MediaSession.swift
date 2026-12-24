@@ -58,6 +58,7 @@ public final class MediaSession: @unchecked Sendable {
     public internal(set) var clipExportProgress: Double?
     public internal(set) var clipExportError: String?
     public internal(set) var lastExportedClipURL: URL?
+    public internal(set) var searchIndexRevision: UInt64 = 0
 
     public internal(set) var currentChapter: ChapterInfo?
     public internal(set) var stats: PlaybackStats = .empty
@@ -87,6 +88,7 @@ public final class MediaSession: @unchecked Sendable {
     @ObservationIgnored internal let liveAILock = NSLock()
     @ObservationIgnored private var liveAISourceLocale: String?
     @ObservationIgnored private var liveAITargetLanguage: String?
+    @ObservationIgnored private var liveAIBilingualMode: Bool = false
     @ObservationIgnored private var liveAISaveSRT: Bool = true
     @ObservationIgnored private var liveStreamRangeStart: TimeInterval = 0
     @ObservationIgnored private var liveStreamLatestPTS: TimeInterval = 0
@@ -126,7 +128,7 @@ public final class MediaSession: @unchecked Sendable {
     @ObservationIgnored public var onFrameNeedsImmediateDisplay: (@Sendable (DecodedVideoFrame) -> Void)?
     @ObservationIgnored public var onPlaybackStateChanged: (@Sendable (PlaybackState) -> Void)?
     @ObservationIgnored public var onPlaybackEnded: (@Sendable () -> Void)?
-    @ObservationIgnored public var onLiveAISeekRestartRequested: (@Sendable (_ locale: String, _ targetLanguage: String?, _ saveSRT: Bool, _ startSeconds: TimeInterval) -> Void)?
+    @ObservationIgnored public var onLiveAISeekRestartRequested: (@Sendable (_ locale: String, _ targetLanguage: String?, _ bilingualMode: Bool, _ saveSRT: Bool, _ startSeconds: TimeInterval) -> Void)?
     @ObservationIgnored public var onLiveAICancelled: (@Sendable () -> Void)?
 
     public init(historyStore: PlaybackHistoryStore = PlaybackHistoryStore()) {
@@ -473,6 +475,7 @@ public final class MediaSession: @unchecked Sendable {
         clipExportProgress = nil
         clipExportError = nil
         lastExportedClipURL = nil
+        searchIndexRevision &+= 1
         bitrateSamplesMbps = []
         currentBitrateMbps = 0
         currentChapter = nil
@@ -805,6 +808,7 @@ public final class MediaSession: @unchecked Sendable {
                 self.externalSubtitleURL = nil
                 self.generatedSubtitleLabel = nil
                 self.activeSubtitleCue = nil
+                self.searchIndexRevision &+= 1
             }
             return
         }
@@ -820,6 +824,7 @@ public final class MediaSession: @unchecked Sendable {
                 self.selectedSubtitleTrackID = streamID
                 self.externalSubtitleURL = nil
                 self.generatedSubtitleLabel = nil
+                self.searchIndexRevision &+= 1
             }
         }
     }
@@ -833,6 +838,7 @@ public final class MediaSession: @unchecked Sendable {
             self.externalSubtitleURL = url
             self.generatedSubtitleLabel = nil
             self.selectedSubtitleTrackID = -1
+            self.searchIndexRevision &+= 1
         }
     }
 
@@ -863,6 +869,7 @@ public final class MediaSession: @unchecked Sendable {
         liveStreamGeneration &+= 1
         liveAISourceLocale = nil
         liveAITargetLanguage = nil
+        liveAIBilingualMode = false
         liveAILock.unlock()
         guard updatePublishedState else { return }
         onLiveAICancelled?()
@@ -882,6 +889,7 @@ public final class MediaSession: @unchecked Sendable {
     public func configureLiveAIMetadata(
         speechLocaleID: String,
         targetLanguage: String?,
+        bilingualMode: Bool = false,
         saveSRT: Bool,
         startSeconds: TimeInterval
     ) -> UInt64 {
@@ -890,6 +898,7 @@ public final class MediaSession: @unchecked Sendable {
         let gen = liveStreamGeneration
         liveAISourceLocale = speechLocaleID
         liveAITargetLanguage = targetLanguage
+        liveAIBilingualMode = bilingualMode
         liveAISaveSRT = saveSRT
         liveStreamRangeStart = startSeconds
         liveStreamLatestPTS = startSeconds
@@ -1045,6 +1054,7 @@ public final class MediaSession: @unchecked Sendable {
         liveAILock.lock()
         let locale = liveAISourceLocale
         let targetLang = liveAITargetLanguage
+        let bilingual = liveAIBilingualMode
         let saveSRT = liveAISaveSRT
         let rangeStart = liveStreamRangeStart
         let latestPTS = liveStreamLatestPTS
@@ -1056,7 +1066,7 @@ public final class MediaSession: @unchecked Sendable {
             if targetLang == nil {
                 startLiveAISubtitles(speechLocaleID: locale, startSeconds: newStart, saveSRT: saveSRT)
             } else {
-                onLiveAISeekRestartRequested?(locale, targetLang, saveSRT, newStart)
+                onLiveAISeekRestartRequested?(locale, targetLang, bilingual, saveSRT, newStart)
             }
         }
     }
@@ -1071,6 +1081,7 @@ public final class MediaSession: @unchecked Sendable {
         liveAILock.lock()
         liveAISourceLocale = nil
         liveAITargetLanguage = nil
+        liveAIBilingualMode = false
         liveAILock.unlock()
         updateUI {
             self.isLiveAIActive = false
@@ -1159,6 +1170,7 @@ public final class MediaSession: @unchecked Sendable {
             self.externalSubtitleURL = finalURL
             self.generatedSubtitleLabel = labelText
             self.aiSubtitleProgress = nil
+            self.searchIndexRevision &+= 1
             if let mediaURL {
                 self.refreshDiscoveredExternalSubtitles(for: mediaURL)
             }
@@ -1518,7 +1530,18 @@ public final class MediaSession: @unchecked Sendable {
             completion(seconds, nil)
             return
         }
-        thumbnailGenerator.requestThumbnail(at: seconds, completion: completion)
+        thumbnailGenerator.requestThumbnail(at: seconds, coalesce: true, completion: completion)
+    }
+
+    public func requestSearchThumbnail(
+        at seconds: TimeInterval,
+        completion: @escaping @Sendable (TimeInterval, NSImage?) -> Void
+    ) {
+        guard getStreamPresence().hasVideo else {
+            completion(seconds, nil)
+            return
+        }
+        thumbnailGenerator.requestThumbnail(at: seconds, coalesce: false, completion: completion)
     }
 
     public func updateDisplayEDRHeadroom(_ headroom: Float) {

@@ -8,6 +8,15 @@ private struct UncheckedDisplayLinkUpdate: @unchecked Sendable {
     let update: CAMetalDisplayLink.Update
 }
 
+private struct UncheckedPrimarySubRectSink: @unchecked Sendable {
+    weak var view: MetalPlayerNSView?
+    func deliver(_ rect: CGRect?) {
+        MainActor.assumeIsolated {
+            view?.updatePrimarySubtitleNormalizedRect(rect)
+        }
+    }
+}
+
 @MainActor
 public final class MetalPlayerNSView: NSView, CAMetalDisplayLinkDelegate {
     private let session: MediaSession
@@ -107,9 +116,13 @@ public final class MetalPlayerNSView: NSView, CAMetalDisplayLinkDelegate {
         self.displayLink = link
     }
 
-    private func teardownDisplayLink() {
+    public func teardownDisplayLink() {
         displayLink?.invalidate()
         displayLink = nil
+    }
+
+    public func updatePrimarySubtitleNormalizedRect(_ rect: CGRect?) {
+        lastPrimarySubNormalizedRect = rect
     }
 
     private func updateDrawableGeometry() {
@@ -153,11 +166,7 @@ public final class MetalPlayerNSView: NSView, CAMetalDisplayLinkDelegate {
         } else {
             scopeHandler = nil
         }
-        let rectHandler: @Sendable (CGRect?) -> Void = { [weak self] (rect: CGRect?) in
-            Task { @MainActor [weak self] in
-                self?.lastPrimarySubNormalizedRect = rect
-            }
-        }
+        let rectSink = UncheckedPrimarySubRectSink(view: self)
         renderer.render(
             frame: frame,
             subtitleCue: cue,
@@ -174,7 +183,9 @@ public final class MetalPlayerNSView: NSView, CAMetalDisplayLinkDelegate {
             cropRect: crop,
             captureScopes: captureScopes,
             onScopeSnapshot: scopeHandler,
-            onPrimarySubtitleNormalizedRect: rectHandler
+            onPrimarySubtitleNormalizedRect: { rect in
+                rectSink.deliver(rect)
+            }
         )
 
         if session.state != .playing && session.state != .loading {

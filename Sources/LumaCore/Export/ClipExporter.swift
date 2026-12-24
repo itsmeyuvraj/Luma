@@ -74,7 +74,7 @@ public struct ClipExportRequest: Sendable {
         self.startTime = max(0, startTime)
         self.endTime = max(self.startTime + 0.1, endTime)
         self.preset = preset
-        self.maxHeight = max(240, maxHeight)
+        self.maxHeight = maxHeight <= 0 ? 0 : max(240, maxHeight)
         self.gifFPS = max(4, min(30, gifFPS))
         self.burnInSubtitles = burnInSubtitles
         self.audioStreamIndex = audioStreamIndex
@@ -266,7 +266,7 @@ public enum ClipExporter {
 
         let srcW = max(16, Int(Double(max(16, Int(par.pointee.width))) * Double(request.cropRect.width)))
         let srcH = max(16, Int(Double(max(16, Int(par.pointee.height))) * Double(request.cropRect.height)))
-        let scaleFactor = min(1.0, Double(request.maxHeight) / Double(srcH))
+        let scaleFactor = request.maxHeight > 0 ? min(1.0, Double(request.maxHeight) / Double(srcH)) : 1.0
         let outW = max(16, (Int((Double(srcW) * scaleFactor).rounded()) / 2) * 2)
         let outH = max(16, (Int((Double(srcH) * scaleFactor).rounded()) / 2) * 2)
         let targetSize = CGSize(width: outW, height: outH)
@@ -490,7 +490,7 @@ public enum ClipExporter {
 
         let croppedW = max(16.0, Double(max(16, Int(vPar.pointee.width))) * Double(request.cropRect.width))
         let croppedH = max(16.0, Double(max(16, Int(vPar.pointee.height))) * Double(request.cropRect.height))
-        let scale = min(1.0, Double(request.maxHeight) / croppedH)
+        let scale = request.maxHeight > 0 ? min(1.0, Double(request.maxHeight) / croppedH) : 1.0
         let outW = max(16, (Int((croppedW * scale).rounded()) / 2) * 2)
         let outH = max(16, (Int((croppedH * scale).rounded()) / 2) * 2)
 
@@ -724,6 +724,7 @@ public enum ClipExporter {
         let tb = max(1e-6, ff_rational_to_double(aStream.pointee.time_base))
         var scratch = [Float](repeating: 0, count: 16_384 * 2)
         var sampleCursor: Int64 = 0
+        var lastAudioPTS = startTime
 
         func emitSamples(_ avf: UnsafeMutablePointer<AVFrame>?, pts: TimeInterval) throws -> Bool {
             if pts > endTime { return false }
@@ -795,12 +796,23 @@ public enum ClipExporter {
             if avcodec_send_packet(openedDec, pkt) >= 0 {
                 while avcodec_receive_frame(openedDec, frame) >= 0 {
                     let rawPTS = frame.pointee.best_effort_timestamp != ff_nopts_value() ? frame.pointee.best_effort_timestamp : frame.pointee.pts
-                    let pts = rawPTS != ff_nopts_value() ? Double(rawPTS) * tb : startTime
+                    let pts = rawPTS != ff_nopts_value() ? Double(rawPTS) * tb : lastAudioPTS
+                    lastAudioPTS = pts
                     let ok = try emitSamples(frame, pts: pts)
                     av_frame_unref(frame)
                     if !ok { break outer }
                 }
             }
         }
+        _ = avcodec_send_packet(openedDec, nil)
+        while avcodec_receive_frame(openedDec, frame) >= 0 {
+            let rawPTS = frame.pointee.best_effort_timestamp != ff_nopts_value() ? frame.pointee.best_effort_timestamp : frame.pointee.pts
+            let pts = rawPTS != ff_nopts_value() ? Double(rawPTS) * tb : lastAudioPTS
+            lastAudioPTS = pts
+            let ok = try emitSamples(frame, pts: pts)
+            av_frame_unref(frame)
+            if !ok { break }
+        }
+        _ = try emitSamples(nil, pts: lastAudioPTS)
     }
 }

@@ -74,6 +74,7 @@ struct VideoEnhancementPopover: View {
                     set: { enabled in
                         onUserInteraction()
                         hudModel.showColorScopes = enabled
+                        session.requestImmediateRedraw()
                     }
                 )) {
                     Text("Real-Time Luma / RGB Scopes (⌥I)")
@@ -115,6 +116,10 @@ struct VideoEnhancementPopover: View {
         .foregroundStyle(.white.opacity(0.9))
         .padding(14)
         .frame(width: 310)
+        .background(Color(white: 0.11).opacity(0.85))
+        .preferredColorScheme(.dark)
+        .onAppear { hudModel.activePopoverCount += 1 }
+        .onDisappear { hudModel.activePopoverCount = max(0, hudModel.activePopoverCount - 1) }
     }
 
     private func shaderSliderRow(
@@ -240,9 +245,15 @@ struct AudioMixerPopover: View {
                 .toggleStyle(.switch)
                 .controlSize(.small)
 
-                Toggle("Show Scrubber Audio Waveform", isOn: $hudModel.showWaveform)
-                    .toggleStyle(.switch)
-                    .controlSize(.small)
+                Toggle("Show Scrubber Audio Waveform", isOn: Binding(
+                    get: { hudModel.showWaveform },
+                    set: { enabled in
+                        onUserInteraction()
+                        hudModel.showWaveform = enabled
+                    }
+                ))
+                .toggleStyle(.switch)
+                .controlSize(.small)
             }
 
             if state.channelMode == .stereoMix {
@@ -301,6 +312,7 @@ struct AudioMixerPopover: View {
                                         onUserInteraction()
                                         let ratio = 1.0 - max(0.0, min(1.0, drag.location.y / max(1, h)))
                                         var next = state
+                                        guard idx < next.bandGains.count else { return }
                                         next.bandGains[idx] = Float(ratio * 24.0 - 12.0)
                                         session.updateAudioMixerState(next)
                                     }
@@ -318,6 +330,10 @@ struct AudioMixerPopover: View {
         .foregroundStyle(.white.opacity(0.9))
         .padding(14)
         .frame(width: 360)
+        .background(Color(white: 0.11).opacity(0.85))
+        .preferredColorScheme(.dark)
+        .onAppear { hudModel.activePopoverCount += 1 }
+        .onDisappear { hudModel.activePopoverCount = max(0, hudModel.activePopoverCount - 1) }
     }
 
     private func mixSlider(_ title: String, value: Float, range: ClosedRange<Float>, onChange: @escaping (Float) -> Void) -> some View {

@@ -523,11 +523,12 @@ struct MetalActionButtonStyle: ButtonStyle {
         let configuration: Configuration
         let prominent: Bool
         @State private var isHovering = false
+        @Environment(\.isEnabled) private var isEnabled
 
         var body: some View {
             configuration.label
                 .font(.system(size: 12.5, weight: .semibold))
-                .foregroundStyle(.white.opacity(prominent ? 0.96 : 0.84))
+                .foregroundStyle(.white.opacity(isEnabled ? (prominent ? 0.96 : 0.84) : 0.42))
                 .padding(.horizontal, 14)
                 .padding(.vertical, 7)
                 .background {
@@ -581,9 +582,9 @@ struct MetalActionButtonStyle: ButtonStyle {
                         .strokeBorder(.black.opacity(0.72), lineWidth: 1)
                 }
                 .shadow(color: .black.opacity(0.45), radius: configuration.isPressed ? 1 : 4, y: configuration.isPressed ? 0 : 2)
-                .scaleEffect(configuration.isPressed ? 0.97 : 1.0)
-                .opacity(configuration.isPressed ? 0.9 : 1.0)
-                .onHover { isHovering = $0 }
+                .scaleEffect(isEnabled && configuration.isPressed ? 0.97 : 1.0)
+                .opacity(isEnabled ? (configuration.isPressed ? 0.9 : 1.0) : 0.55)
+                .onHover { isHovering = isEnabled && $0 }
         }
     }
 }

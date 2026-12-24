@@ -60,11 +60,7 @@ public final class Demuxer: @unchecked Sendable {
     }
 
     public func consumeRecentVideoBytes() -> Int64 {
-        let bytes = ff_atomic_i64_load_acquire(videoBytesAccumulatorPtr)
-        if bytes > 0 {
-            ff_atomic_i64_store_release(videoBytesAccumulatorPtr, 0)
-        }
-        return bytes
+        ff_atomic_i64_exchange(videoBytesAccumulatorPtr, 0)
     }
 
     public func open(url: URL) throws -> MediaMetadata {
@@ -370,8 +366,7 @@ public final class Demuxer: @unchecked Sendable {
             if streamIdx == vIdx {
                 let pktBytes = Int64(max(0, Int(pkt.pointee.size)))
                 if pktBytes > 0 {
-                    let prev = ff_atomic_i64_load_acquire(videoBytesAccumulatorPtr)
-                    ff_atomic_i64_store_release(videoBytesAccumulatorPtr, prev &+ pktBytes)
+                    _ = ff_atomic_i64_fetch_add(videoBytesAccumulatorPtr, pktBytes)
                 }
                 let box = AVPacketBox(movingFrom: pkt, epoch: vEpoch)
                 _ = videoPacketQueue.push(box)

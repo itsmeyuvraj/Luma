@@ -779,10 +779,11 @@ final class FeatureSuiteTests: XCTestCase {
         RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05))
         let room = try XCTUnwrap(guest.discoveredRooms.first)
 
-        // Wrong PIN rejected
+        // Wrong PIN rejected (and preserves error reason after transitioning back to .idle)
         guest.joinRoom(room, pin: "0000")
         RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.15))
         XCTAssertEqual(guest.role, .idle)
+        XCTAssertEqual(guest.statusMessage, "Incorrect room PIN.")
 
         // Valid PIN accepted & receives host state
         guest.joinRoom(room, pin: "4242")
@@ -795,5 +796,75 @@ final class FeatureSuiteTests: XCTestCase {
         RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.15))
         XCTAssertEqual(capture.lastSeek?.0 ?? -1, 120.5, accuracy: 0.01)
         XCTAssertEqual(capture.lastSeek?.1, false)
+
+        // Host leaving preserves disconnect message on guest
+        host.leaveRoom()
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.15))
+        XCTAssertEqual(guest.role, .idle)
+        XCTAssertEqual(guest.statusMessage, "Disconnected from host.")
+
+        // Fresh browser clears transient scanning status on stopDiscoveryIfIdle()
+        let observer = WatchPartyService(peerName: "ObserverMac", transport: hub.makeTransport(name: "Observer"))
+        observer.startDiscovery()
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05))
+        XCTAssertEqual(observer.statusMessage, "Scanning LAN for Luma rooms…")
+        observer.stopDiscoveryIfIdle()
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05))
+        XCTAssertTrue(observer.statusMessage.isEmpty)
+    }
+
+    func testThumbnailBatchQueueAndUncappedSourceExportHeight() throws {
+        let req = ClipExportRequest(
+            sourceURL: URL(fileURLWithPath: "/tmp/dummy.mp4"),
+            outputURL: URL(fileURLWithPath: "/tmp/out.mp4"),
+            startTime: 0,
+            endTime: 5,
+            preset: .sdrH264MP4,
+            maxHeight: 0
+        )
+        XCTAssertEqual(req.maxHeight, 0)
+
+        try requireFFmpeg()
+        let dir = try makeTempDir()
+        let mp4 = dir.appendingPathComponent("batch.mp4")
+        try runFFmpeg([
+            "-f", "lavfi", "-i", "testsrc=size=320x180:rate=24:duration=3.5",
+            "-pix_fmt", "yuv420p", "-c:v", "libx264", "-preset", "ultrafast",
+            mp4.path
+        ])
+
+        let generator = ThumbnailGenerator()
+        generator.open(url: mp4, targetWidth: 160)
+        defer { generator.close() }
+
+        final class ImageBox: @unchecked Sendable {
+            private let lock = NSLock()
+            var validCount = 0
+            var totalDone = 0
+            func record(hasImage: Bool) {
+                lock.lock()
+                if hasImage { validCount += 1 }
+                totalDone += 1
+                lock.unlock()
+            }
+            func snapshot() -> (done: Int, valid: Int) {
+                lock.lock()
+                defer { lock.unlock() }
+                return (totalDone, validCount)
+            }
+        }
+        let box = ImageBox()
+        for ts in [0.5, 1.5, 2.5] {
+            generator.requestThumbnail(at: ts, coalesce: false) { _, img in
+                box.record(hasImage: img != nil)
+            }
+        }
+        let deadline = Date(timeIntervalSinceNow: 8.0)
+        while Date() < deadline && box.snapshot().done < 3 {
+            RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05))
+        }
+        let snap = box.snapshot()
+        XCTAssertEqual(snap.done, 3)
+        XCTAssertEqual(snap.valid, 3)
     }
 }

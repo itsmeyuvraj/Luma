@@ -18,10 +18,29 @@ final class HUDVisibilityModel {
     var showExportSheet: Bool = false
     var showWatchPartyPopover: Bool = false
     var showWaveform: Bool = true
+    var activePopoverCount: Int = 0
+    var isScrubbingTimeline: Bool = false
     var pauseOnWordLookup: Bool = (UserDefaults.standard.object(forKey: "luma.pauseOnWordLookup") as? Bool) ?? true {
         didSet { UserDefaults.standard.set(pauseOnWordLookup, forKey: "luma.pauseOnWordLookup") }
     }
     var toastMessage: String?
+
+    private var toastWorkItem: DispatchWorkItem?
+
+    func showToast(_ message: String, duration: TimeInterval = 2.0) {
+        toastWorkItem?.cancel()
+        toastMessage = message
+        let work = DispatchWorkItem { [weak self] in
+            self?.toastMessage = nil
+        }
+        toastWorkItem = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + duration, execute: work)
+    }
+
+    func cancelToast() {
+        toastWorkItem?.cancel()
+        toastWorkItem = nil
+    }
 }
 
 @MainActor
@@ -75,12 +94,12 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate {
     private var videoView: MetalPlayerNSView!
     private var hudHostView: DropHostingView<FloatingHUDView>!
     private var hideHUDWorkItem: DispatchWorkItem?
-    private var toastWorkItem: DispatchWorkItem?
     private var keyMonitor: Any?
     private var trackingArea: NSTrackingArea?
     private var savedNormalWindowFrame: NSRect?
     private var areWindowButtonsHidden = false
     private var hasUserResizedWindow = false
+    private var pendingPiPAfterFullscreenExit = false
     private let lifecycleQueue = DispatchQueue(label: "com.luma.player.lifecycle", qos: .userInitiated)
     private var openRequestCounter: UInt64 = 0
 
@@ -128,13 +147,29 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate {
         session.historyStore.recentEntries(limit: 10)
     }
 
+    private static let subtitleExtensions: Set<String> = ["srt", "vtt", "ass", "ssa"]
+
     func openMedia(urls: [URL], restoreHistory: Bool = true) {
-        guard let first = urls.first else { return }
-        if urls.count == 1 {
+        let validURLs = urls.filter { url in
+            guard url.isFileURL else { return true }
+            var isDir: ObjCBool = false
+            return FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir) && !isDir.boolValue
+        }
+        guard let first = validURLs.first else { return }
+
+        if validURLs.count == 1 {
             let ext = first.pathExtension.lowercased()
-            if ["srt", "vtt", "ass", "ssa"].contains(ext) && session.metadata != nil {
-                try? session.loadExternalSubtitle(url: first)
-                showToast("Loaded subtitle: \(first.lastPathComponent)")
+            if Self.subtitleExtensions.contains(ext) {
+                if session.metadata != nil {
+                    do {
+                        try session.loadExternalSubtitle(url: first)
+                        showToast("Loaded subtitle: \(first.lastPathComponent)")
+                    } catch {
+                        showToast("Failed subtitle: \(error.localizedDescription)")
+                    }
+                } else {
+                    showToast("Open a video file before loading subtitles")
+                }
                 revealHUDTemporarily()
                 return
             }
@@ -144,13 +179,26 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate {
             playlist.loadFromSingleURLAsync(first)
             playURL(first, restoreHistory: restoreHistory)
         } else {
-            let mediaURLs = urls.filter { !["srt", "vtt", "ass", "ssa"].contains($0.pathExtension.lowercased()) }
+            let mediaURLs = validURLs.filter { !Self.subtitleExtensions.contains($0.pathExtension.lowercased()) }
+            let subURLs = validURLs.filter { Self.subtitleExtensions.contains($0.pathExtension.lowercased()) }
             if let firstMedia = mediaURLs.first {
                 if firstMedia.isFileURL {
                     NSDocumentController.shared.noteNewRecentDocumentURL(firstMedia)
                 }
                 playlist.setQueue(urls: mediaURLs, startAt: 0)
-                playURL(firstMedia, restoreHistory: restoreHistory)
+                playURL(firstMedia, restoreHistory: restoreHistory, companionSubtitleURL: subURLs.first)
+            } else if let sub = subURLs.first {
+                if session.metadata != nil {
+                    do {
+                        try session.loadExternalSubtitle(url: sub)
+                        showToast("Loaded subtitle: \(sub.lastPathComponent)")
+                    } catch {
+                        showToast("Failed subtitle: \(error.localizedDescription)")
+                    }
+                } else {
+                    showToast("Open a video file before loading subtitles")
+                }
+                revealHUDTemporarily()
             }
         }
     }
@@ -174,7 +222,11 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate {
         playURL(prev.url)
     }
 
-    private func playURL(_ url: URL, restoreHistory: Bool = true) {
+    private func playURL(_ url: URL, restoreHistory: Bool = true, companionSubtitleURL: URL? = nil) {
+        hudModel.showAISubtitleSheet = false
+        hudModel.showSubtitleSearch = false
+        hudModel.showExportSheet = false
+        hudModel.showWatchPartyPopover = false
         revealHUDTemporarily()
         openRequestCounter &+= 1
         let requestID = openRequestCounter
@@ -191,6 +243,9 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate {
             )
             DispatchQueue.main.async { [weak self] in
                 guard let self, self.openRequestCounter == requestID else { return }
+                if let subURL = companionSubtitleURL, activeSession.metadata != nil {
+                    try? activeSession.loadExternalSubtitle(url: subURL)
+                }
                 self.updateWindowTitle()
                 self.adaptWindowAspectRatioIfNeeded()
                 if restoreHistory, activeSession.currentTime > 3.0 {
@@ -255,37 +310,53 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate {
         ].compactMap { $0 }
         guard let win = window else { return }
         panel.beginSheetModal(for: win) { [weak self] response in
+            guard let self else { return }
             if response == .OK, let url = panel.url {
-                try? self?.session.loadExternalSubtitle(url: url)
-                self?.showToast("Loaded subtitle: \(url.lastPathComponent)")
-                self?.revealHUDTemporarily()
+                do {
+                    try self.session.loadExternalSubtitle(url: url)
+                    self.showToast("Loaded subtitle: \(url.lastPathComponent)")
+                } catch {
+                    self.showToast("Failed subtitle: \(error.localizedDescription)")
+                }
+                self.revealHUDTemporarily()
             }
         }
     }
 
     func togglePictureInPicture() {
-        guard let win = window, session.metadata != nil else { return }
-        if hudModel.isFullscreen {
+        guard let win = window else { return }
+        if !hudModel.isPiPActive && hudModel.isFullscreen {
+            pendingPiPAfterFullscreenExit = true
             win.toggleFullScreen(nil)
             return
         }
 
         if !hudModel.isPiPActive {
+            guard session.metadata != nil else { return }
             savedNormalWindowFrame = win.frame
             hudModel.isPiPActive = true
             hudModel.isPlaylistVisible = false
             hudModel.showStatsOverlay = false
+            hudModel.showColorScopes = false
+            hudModel.showSubtitleSearch = false
+            hudModel.showExportSheet = false
+            hudModel.showAISubtitleSheet = false
+            hudModel.showWatchPartyPopover = false
 
             let screenFrame = win.screen?.visibleFrame ?? NSScreen.main?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
             let aspect: CGFloat
-            if let vTrack = session.metadata?.videoTracks.first, vTrack.width > 0, vTrack.height > 0 {
+            if let fixed = session.aspectRatioMode.fixedAspectRatio {
+                aspect = CGFloat(fixed)
+            } else if let vTrack = session.metadata?.videoTracks.first(where: { $0.id == session.selectedVideoTrackID })
+                ?? session.metadata?.videoTracks.first,
+                vTrack.width > 0, vTrack.height > 0 {
                 aspect = CGFloat(vTrack.width) / CGFloat(vTrack.height)
             } else {
                 aspect = 16.0 / 9.0
             }
 
             let pipWidth: CGFloat = 420
-            let pipHeight = pipWidth / aspect
+            let pipHeight = min(360, max(180, pipWidth / max(0.35, aspect)))
             win.minSize = NSSize(width: 280, height: 160)
             win.level = .floating
             win.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
@@ -391,7 +462,8 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate {
         // Keep free edge/corner resizing and full-desktop Fill/Zoom unlocked; Metal handles letterbox/pillarbox framing.
         win.resizeIncrements = NSSize(width: 1, height: 1)
 
-        guard let vTrack = session.metadata?.videoTracks.first,
+        guard let vTrack = session.metadata?.videoTracks.first(where: { $0.id == session.selectedVideoTrackID })
+            ?? session.metadata?.videoTracks.first,
               vTrack.width > 0, vTrack.height > 0 else {
             return
         }
@@ -402,14 +474,17 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate {
             return
         }
 
-        let aspect = CGFloat(vTrack.width) / CGFloat(vTrack.height)
+        let aspect = session.aspectRatioMode.fixedAspectRatio.map { CGFloat($0) }
+            ?? (CGFloat(vTrack.width) / CGFloat(vTrack.height))
         let preferredMinWidth = min(960, screenFrame.width * 0.65)
         var targetWidth = min(max(preferredMinWidth, CGFloat(vTrack.width)), screenFrame.width * 0.85)
-        var targetHeight = targetWidth / aspect
+        var targetHeight = targetWidth / max(0.25, aspect)
         if targetHeight > screenFrame.height * 0.85 {
             targetHeight = screenFrame.height * 0.85
             targetWidth = targetHeight * aspect
         }
+        targetWidth = max(win.minSize.width, min(targetWidth, screenFrame.width * 0.85))
+        targetHeight = max(win.minSize.height, min(targetHeight, screenFrame.height * 0.85))
 
         var frame = win.frame
         let centerX = frame.midX
@@ -506,8 +581,10 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate {
     }
 
     func setPlaybackRateWithToast(_ rate: Double) {
+        guard session.metadata != nil else { return }
         session.setRate(rate)
-        let formatted = rate == floor(rate) ? String(format: "%.0fx", rate) : String(format: "%.2gx", session.playbackRate)
+        let effective = session.playbackRate
+        let formatted = effective == floor(effective) ? String(format: "%.0fx", effective) : String(format: "%.2gx", effective)
         showToast("Speed: \(formatted)")
         revealHUDTemporarily()
     }
@@ -576,13 +653,7 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate {
     }
 
     private func showToast(_ message: String) {
-        toastWorkItem?.cancel()
-        hudModel.toastMessage = message
-        let work = DispatchWorkItem { [weak self] in
-            self?.hudModel.toastMessage = nil
-        }
-        toastWorkItem = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + 2.0, execute: work)
+        hudModel.showToast(message)
     }
 
     private func revealHUDTemporarily() {
@@ -599,7 +670,9 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate {
               !hudModel.showAISubtitleSheet,
               !hudModel.showSubtitleSearch,
               !hudModel.showExportSheet,
-              !hudModel.showWatchPartyPopover else { return }
+              !hudModel.showWatchPartyPopover,
+              hudModel.activePopoverCount == 0,
+              !hudModel.isScrubbingTimeline else { return }
 
         let work = DispatchWorkItem { [weak self] in
             guard let self,
@@ -608,7 +681,9 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate {
                   !self.hudModel.showAISubtitleSheet,
                   !self.hudModel.showSubtitleSearch,
                   !self.hudModel.showExportSheet,
-                  !self.hudModel.showWatchPartyPopover else { return }
+                  !self.hudModel.showWatchPartyPopover,
+                  self.hudModel.activePopoverCount == 0,
+                  !self.hudModel.isScrubbingTimeline else { return }
             self.hudModel.isHUDVisible = false
             self.setWindowButtonsHidden(true)
             NSCursor.setHiddenUntilMouseMoves(true)
@@ -660,24 +735,26 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate {
     }
 
     func toggleColorScopes() {
+        guard session.metadata != nil else { return }
         hudModel.showColorScopes.toggle()
         videoView.requestPausedRedraw()
         revealHUDTemporarily()
     }
 
     func toggleSubtitleSearch() {
-        guard session.metadata != nil else { return }
+        guard session.metadata != nil, !hudModel.isPiPActive else { return }
         hudModel.showSubtitleSearch.toggle()
         revealHUDTemporarily()
     }
 
     func presentExportSelectionSheet() {
-        guard session.metadata != nil else { return }
+        guard session.metadata != nil, !hudModel.isPiPActive else { return }
         hudModel.showExportSheet = true
         revealHUDTemporarily()
     }
 
     func toggleWatchPartyPopover() {
+        guard session.metadata != nil, !hudModel.isPiPActive else { return }
         hudModel.showWatchPartyPopover.toggle()
         revealHUDTemporarily()
     }
@@ -696,14 +773,26 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate {
             UTType(filenameExtension: "ssa")
         ].compactMap { $0 }
 
-        guard panel.runModal() == .OK, let url = panel.url else { return }
-        do {
-            try session.loadSecondaryExternalSubtitle(url: url)
-            showToast("Secondary Sub: \(url.lastPathComponent)")
-        } catch {
-            showToast("Failed secondary subtitle: \(error.localizedDescription)")
+        let applySelectedURL: (URL) -> Void = { [weak self] url in
+            guard let self else { return }
+            do {
+                try self.session.loadSecondaryExternalSubtitle(url: url)
+                self.showToast("Secondary Sub: \(url.lastPathComponent)")
+            } catch {
+                self.showToast("Failed secondary subtitle: \(error.localizedDescription)")
+            }
+            self.revealHUDTemporarily()
         }
-        revealHUDTemporarily()
+
+        if let win = window {
+            panel.beginSheetModal(for: win) { response in
+                if response == .OK, let url = panel.url {
+                    applySelectedURL(url)
+                }
+            }
+        } else if panel.runModal() == .OK, let url = panel.url {
+            applySelectedURL(url)
+        }
     }
 
     private func installKeyboardMonitor() {
@@ -714,16 +803,30 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate {
     }
 
     private func handleKeyDown(_ event: NSEvent) -> Bool {
-        if hudModel.showAISubtitleSheet {
-            if event.keyCode == 53 {
-                hudModel.showAISubtitleSheet = false
+        let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        let char = event.charactersIgnoringModifiers?.lowercased() ?? ""
+
+        if hudModel.showWatchPartyPopover {
+            let mods = flags.intersection([.command, .option, .control, .shift])
+            if event.keyCode == 53 || (mods == [.command, .shift] && char == "w") {
+                hudModel.showWatchPartyPopover = false
                 return true
             }
             return false
         }
         if hudModel.showExportSheet {
             if event.keyCode == 53 {
+                if session.clipExportProgress != nil {
+                    session.cancelABClipExport()
+                }
                 hudModel.showExportSheet = false
+                return true
+            }
+            return false
+        }
+        if hudModel.showAISubtitleSheet {
+            if event.keyCode == 53 {
+                hudModel.showAISubtitleSheet = false
                 return true
             }
             return false
@@ -734,55 +837,58 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate {
                 return true
             }
             // Allow ⌘F to toggle search closed even while search text field has focus
-            let mods = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
-            if mods.contains(.command), event.charactersIgnoringModifiers?.lowercased() == "f" {
+            let mods = flags.intersection([.command, .option, .control, .shift])
+            if mods == [.command] && char == "f" {
                 hudModel.showSubtitleSearch = false
                 return true
             }
             return false
         }
-        if window?.attachedSheet != nil || window?.firstResponder is NSTextView {
+        if window?.attachedSheet != nil || hudModel.activePopoverCount > 0 || window?.firstResponder is NSTextView {
             return false
         }
 
-        let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
-        let char = event.charactersIgnoringModifiers?.lowercased() ?? ""
+        let mods = flags.intersection([.command, .option, .control, .shift])
 
-        if flags.contains(.command) {
-            if char == "o" && !flags.contains(.option) {
+        if mods.contains(.command) {
+            if mods == [.command] && char == "o" {
                 presentOpenPanel(appendToPlaylist: false)
                 return true
             }
-            if char == "s" && !flags.contains(.option) {
+            if mods == [.command] && char == "s" {
                 captureScreenshotWithToast()
                 return true
             }
-            if char == "f" && !flags.contains(.option) && !flags.contains(.shift) {
+            if mods == [.command] && char == "f" {
                 toggleSubtitleSearch()
                 return true
             }
-            if char == "e" && flags.contains(.shift) {
+            if mods == [.command, .shift] && char == "e" {
                 presentExportSelectionSheet()
                 return true
             }
-            if char == "w" && flags.contains(.shift) {
+            if mods == [.command, .shift] && char == "w" {
                 toggleWatchPartyPopover()
                 return true
             }
-            if char == "p" && flags.contains(.option) {
+            if mods == [.command, .option] && char == "p" {
                 togglePictureInPicture()
                 return true
             }
-            if char == "/" {
+            if mods.subtracting([.shift]) == [.command] && char == "/" {
                 onShowKeyboardShortcuts?()
                 return true
             }
             return false
         }
 
-        if flags.contains(.option), char == "i" {
+        if mods == [.option] && char == "i" {
             toggleColorScopes()
             return true
+        }
+
+        guard mods.intersection([.option, .control]).isEmpty || ((event.keyCode == 123 || event.keyCode == 124) && mods == [.option]) else {
+            return false
         }
 
         if event.characters == "?" {
@@ -790,37 +896,52 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate {
             return true
         }
 
+        let hasMedia = session.metadata != nil
+
         switch event.keyCode {
         case 49: // Space
-            guard session.metadata != nil else { return false }
+            guard hasMedia else { return false }
             togglePlayPauseAndReveal()
             return true
 
         case 123: // Left arrow
-            if flags.contains(.option) {
+            guard hasMedia else { return false }
+            if mods == [.option] {
                 previousChapterAndReveal()
+            } else if mods == [.shift] {
+                seekRelativeAndReveal(-1.0)
+            } else if mods.isEmpty {
+                seekRelativeAndReveal(-5.0)
             } else {
-                seekRelativeAndReveal(flags.contains(.shift) ? -1.0 : -5.0)
+                return false
             }
             return true
 
         case 124: // Right arrow
-            if flags.contains(.option) {
+            guard hasMedia else { return false }
+            if mods == [.option] {
                 nextChapterAndReveal()
+            } else if mods == [.shift] {
+                seekRelativeAndReveal(1.0)
+            } else if mods.isEmpty {
+                seekRelativeAndReveal(5.0)
             } else {
-                seekRelativeAndReveal(flags.contains(.shift) ? 1.0 : 5.0)
+                return false
             }
             return true
 
         case 126: // Up arrow
+            guard hasMedia, mods.isEmpty else { return false }
             adjustVolumeAndReveal(0.05)
             return true
 
         case 125: // Down arrow
+            guard hasMedia, mods.isEmpty else { return false }
             adjustVolumeAndReveal(-0.05)
             return true
 
         case 51: // Backspace
+            guard hasMedia, mods.isEmpty else { return false }
             setPlaybackRateWithToast(1.0)
             return true
 
@@ -832,62 +953,75 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate {
         case "f":
             toggleFullscreen()
             return true
-        case "m":
-            toggleMuteAndReveal()
-            return true
-        case "i":
-            toggleStatsOverlay()
-            return true
-        case "p":
-            guard session.metadata != nil else { return false }
-            togglePlaylistDrawer()
-            return true
-        case ".":
-            stepForwardFrameAndReveal()
-            return true
-        case ",":
-            stepBackwardFrameAndReveal()
-            return true
-        case "l":
-            toggleABLoopWithToast()
-            return true
-        case "[":
-            setPlaybackRateWithToast(session.playbackRate - 0.25)
-            return true
-        case "]":
-            setPlaybackRateWithToast(session.playbackRate + 0.25)
-            return true
         case "o":
             presentOpenPanel(appendToPlaylist: false)
             return true
+        case "m":
+            guard hasMedia else { return false }
+            toggleMuteAndReveal()
+            return true
+        case "i":
+            guard hasMedia else { return false }
+            toggleStatsOverlay()
+            return true
+        case "p":
+            guard hasMedia else { return false }
+            togglePlaylistDrawer()
+            return true
+        case ".":
+            guard hasMedia else { return false }
+            stepForwardFrameAndReveal()
+            return true
+        case ",":
+            guard hasMedia else { return false }
+            stepBackwardFrameAndReveal()
+            return true
+        case "l":
+            guard hasMedia else { return false }
+            toggleABLoopWithToast()
+            return true
+        case "[":
+            guard hasMedia else { return false }
+            setPlaybackRateWithToast(session.playbackRate - 0.25)
+            return true
+        case "]":
+            guard hasMedia else { return false }
+            setPlaybackRateWithToast(session.playbackRate + 0.25)
+            return true
         case "a":
+            guard hasMedia else { return false }
             cycleAudioTrack()
             return true
         case "s":
+            guard hasMedia else { return false }
             cycleSubtitleTrack()
             return true
         case "k":
-            if session.skipIntroTarget != nil {
+            if hasMedia, session.skipIntroTarget != nil {
                 session.skipActiveIntro()
                 return true
             }
             return false
         case "r":
-            if session.metadata != nil {
+            if hasMedia {
                 cycleAspectRatioMode()
                 return true
             }
             return false
         case "g":
+            guard hasMedia else { return false }
             adjustSubtitleDelayWithToast(-0.1)
             return true
         case "h":
+            guard hasMedia else { return false }
             adjustSubtitleDelayWithToast(0.1)
             return true
         case "b":
+            guard hasMedia else { return false }
             adjustAudioDelayWithToast(-0.05)
             return true
         case "n":
+            guard hasMedia else { return false }
             adjustAudioDelayWithToast(0.05)
             return true
         default:
@@ -905,19 +1039,47 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate {
     }
 
     func cycleSubtitleTrack() {
-        guard let tracks = session.metadata?.subtitleTracks, !tracks.isEmpty else { return }
-        if session.selectedSubtitleTrackID < 0 {
-            session.selectSubtitleTrack(id: tracks[0].id)
-            showToast("Subtitles: \(tracks[0].displayName)")
-        } else if let idx = tracks.firstIndex(where: { $0.id == session.selectedSubtitleTrackID }) {
-            let nextIdx = idx + 1
-            if nextIdx < tracks.count {
-                session.selectSubtitleTrack(id: tracks[nextIdx].id)
-                showToast("Subtitles: \(tracks[nextIdx].displayName)")
-            } else {
-                session.selectSubtitleTrack(id: -1)
-                showToast("Subtitles: Off")
+        enum SubChoice {
+            case embedded(MediaTrackInfo)
+            case external(ExternalSubtitleOption)
+        }
+        let embedded = session.metadata?.subtitleTracks ?? []
+        let external = session.externalSubtitleTracks
+        let choices: [SubChoice] = embedded.map(SubChoice.embedded) + external.map(SubChoice.external)
+        guard !choices.isEmpty else { return }
+
+        let currentChoiceIdx: Int?
+        if session.selectedSubtitleTrackID >= 0 {
+            currentChoiceIdx = choices.firstIndex {
+                if case .embedded(let t) = $0 { return t.id == session.selectedSubtitleTrackID }
+                return false
             }
+        } else if let extURL = session.externalSubtitleURL?.standardizedFileURL {
+            currentChoiceIdx = choices.firstIndex {
+                if case .external(let e) = $0 { return e.url.standardizedFileURL == extURL }
+                return false
+            }
+        } else {
+            currentChoiceIdx = nil
+        }
+
+        let nextIdx = currentChoiceIdx.map { $0 + 1 } ?? 0
+        if nextIdx < choices.count {
+            switch choices[nextIdx] {
+            case .embedded(let track):
+                session.selectSubtitleTrack(id: track.id)
+                showToast("Subtitles: \(track.displayName)")
+            case .external(let option):
+                do {
+                    try session.loadExternalSubtitle(url: option.url)
+                    showToast("Subtitles: \(option.displayName)")
+                } catch {
+                    showToast("Failed subtitle: \(error.localizedDescription)")
+                }
+            }
+        } else {
+            session.selectSubtitleTrack(id: -1)
+            showToast("Subtitles: Off")
         }
         revealHUDTemporarily()
     }
@@ -951,7 +1113,12 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate {
 
     func windowDidExitFullScreen(_ notification: Notification) {
         hudModel.isFullscreen = false
-        revealHUDTemporarily()
+        if pendingPiPAfterFullscreenExit {
+            pendingPiPAfterFullscreenExit = false
+            togglePictureInPicture()
+        } else {
+            revealHUDTemporarily()
+        }
     }
 
     func windowWillClose(_ notification: Notification) {
@@ -961,7 +1128,8 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate {
             keyMonitor = nil
         }
         hideHUDWorkItem?.cancel()
-        toastWorkItem?.cancel()
+        hudModel.cancelToast()
+        videoView.teardownDisplayLink()
         session.close()
         session.flushHistory()
         window?.representedURL = nil

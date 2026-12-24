@@ -688,6 +688,14 @@ void ff_atomic_i64_store_release(FFAtomicInt64 *a, int64_t val) {
     atomic_store_explicit(&a->value, val, memory_order_release);
 }
 
+int64_t ff_atomic_i64_fetch_add(FFAtomicInt64 *a, int64_t delta) {
+    return atomic_fetch_add_explicit(&a->value, delta, memory_order_relaxed);
+}
+
+int64_t ff_atomic_i64_exchange(FFAtomicInt64 *a, int64_t val) {
+    return atomic_exchange_explicit(&a->value, val, memory_order_acq_rel);
+}
+
 void ff_atomic_u64_init(FFAtomicUInt64 *a, uint64_t initial) {
     atomic_init(&a->value, initial);
 }

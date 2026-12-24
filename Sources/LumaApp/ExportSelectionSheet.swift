@@ -27,7 +27,12 @@ struct ExportSelectionSheet: View {
                     .font(.system(size: 14, weight: .semibold))
                     .foregroundStyle(.white)
                 Spacer()
-                Button(action: onClose) {
+                Button {
+                    if session.clipExportProgress != nil {
+                        session.cancelABClipExport()
+                    }
+                    onClose()
+                } label: {
                     Image(systemName: "xmark.circle.fill")
                         .foregroundStyle(.white.opacity(0.6))
                 }
@@ -38,15 +43,15 @@ struct ExportSelectionSheet: View {
 
             HStack(spacing: 12) {
                 timeAdjustBox(title: "Start (A)", time: customStart) { delta in
-                    let next = max(0, min(customEnd - 0.5, customStart + delta))
-                    customStart = next
-                    session.setABLoopRange(start: next, end: customEnd)
+                    let maxStart = max(0, customEnd - 0.5)
+                    customStart = max(0, min(maxStart, customStart + delta))
+                    session.clearClipExportStatus()
                 }
                 timeAdjustBox(title: "End (B)", time: customEnd) { delta in
-                    let maxDur = max(customStart + 1.0, session.duration)
-                    let next = min(maxDur, max(customStart + 0.5, customEnd + delta))
-                    customEnd = next
-                    session.setABLoopRange(start: customStart, end: next)
+                    let maxDur = session.duration > 0 ? session.duration : max(customStart + 1.0, 15.0)
+                    let minEnd = min(maxDur, customStart + 0.5)
+                    customEnd = min(maxDur, max(minEnd, customEnd + delta))
+                    session.clearClipExportStatus()
                 }
                 VStack(alignment: .trailing, spacing: 2) {
                     Text("Length")
@@ -73,7 +78,7 @@ struct ExportSelectionSheet: View {
                         Text("480p").tag(480)
                         Text("720p").tag(720)
                         Text("1080p").tag(1080)
-                        Text("Source").tag(2160)
+                        Text("Source").tag(0)
                     }
                     .frame(maxWidth: 165)
 
@@ -152,8 +157,16 @@ struct ExportSelectionSheet: View {
         .frame(width: 440)
         .brushedMetalSurface(.panel, cornerRadius: 18, translucent: true)
         .onAppear {
-            customStart = session.loopStart ?? max(0, session.currentTime - 5)
-            customEnd = session.loopEnd ?? min(max(customStart + 5, session.duration), customStart + 15)
+            session.clearClipExportStatus()
+            let total = session.duration > 0 ? session.duration : max(20.0, session.currentTime + 15.0)
+            let startDefault = session.loopStart ?? max(0, session.currentTime - 5)
+            customStart = min(startDefault, max(0, total - 0.5))
+            let endFallback = min(total, max(customStart + 0.5, customStart + 15.0))
+            let endDefault = session.loopEnd ?? endFallback
+            customEnd = min(total, max(min(total, customStart + 0.5), endDefault))
+        }
+        .onChange(of: preset) { _, _ in
+            session.clearClipExportStatus()
         }
     }
 

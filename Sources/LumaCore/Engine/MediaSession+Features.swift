@@ -4,6 +4,19 @@ import Foundation
 extension MediaSession {
     // MARK: - Video Enhancements, Auto-Crop & Color Scopes
 
+    public func requestImmediateRedraw() {
+        if let frame = getLastPresentedFrame() {
+            onFrameNeedsImmediateDisplay?(frame)
+        }
+    }
+
+    public func clearClipExportStatus() {
+        updateUI {
+            self.clipExportError = nil
+            self.lastExportedClipURL = nil
+        }
+    }
+
     public func updateVideoEnhancements(_ updated: VideoEnhancementSettings) {
         let prevCrop = videoEnhancements.autoCropBlackBars
         updateUI {
@@ -81,6 +94,7 @@ extension MediaSession {
                 self.secondaryExternalSubtitleURL = nil
                 self.secondaryGeneratedLabel = nil
                 self.activeSecondarySubtitleCue = nil
+                self.searchIndexRevision &+= 1
             }
             if let frame = getLastPresentedFrame() { onFrameNeedsImmediateDisplay?(frame) }
             return
@@ -103,6 +117,7 @@ extension MediaSession {
                 self.selectedSecondarySubtitleTrackID = streamID
                 self.secondaryExternalSubtitleURL = nil
                 self.secondaryGeneratedLabel = nil
+                self.searchIndexRevision &+= 1
             }
             if let frame = self.getLastPresentedFrame() { self.onFrameNeedsImmediateDisplay?(frame) }
         }
@@ -114,6 +129,7 @@ extension MediaSession {
             self.selectedSecondarySubtitleTrackID = -1
             self.secondaryExternalSubtitleURL = url
             self.secondaryGeneratedLabel = url.lastPathComponent
+            self.searchIndexRevision &+= 1
         }
         if let frame = getLastPresentedFrame() { onFrameNeedsImmediateDisplay?(frame) }
     }
@@ -172,6 +188,7 @@ extension MediaSession {
             self.secondaryGeneratedLabel = labelText
             self.activeSecondarySubtitleCue = activeSec
             self.aiSubtitleProgress = nil
+            self.searchIndexRevision &+= 1
             if let mediaURL {
                 self.refreshDiscoveredExternalSubtitles(for: mediaURL)
             }
@@ -229,6 +246,7 @@ extension MediaSession {
             guard self.isCurrentOpenGeneration(gen) else { return }
             self.updateUI {
                 self.indexedSubtitleCues[subID] = cues
+                self.searchIndexRevision &+= 1
             }
         }
     }

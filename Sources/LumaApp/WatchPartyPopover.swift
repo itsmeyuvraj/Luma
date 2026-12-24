@@ -3,6 +3,7 @@ import SwiftUI
 
 struct WatchPartyPopover: View {
     @Bindable var session: MediaSession
+    @Bindable var hudModel: HUDVisibilityModel
     let onUserInteraction: () -> Void
 
     @State private var roomNameInput: String = ""
@@ -52,6 +53,13 @@ struct WatchPartyPopover: View {
                         }
                         .buttonStyle(MetalActionButtonStyle(prominent: false))
                         .controlSize(.small)
+                    }
+
+                    if !party.statusMessage.isEmpty {
+                        Text(party.statusMessage)
+                            .font(.system(size: 11.5, weight: .medium))
+                            .foregroundStyle(party.statusMessage.localizedCaseInsensitiveContains("scanning") ? .white.opacity(0.65) : .orange)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
                 }
 
@@ -111,10 +119,17 @@ struct WatchPartyPopover: View {
         .foregroundStyle(.white.opacity(0.92))
         .padding(14)
         .frame(width: 310)
+        .background(Color(white: 0.11).opacity(0.85))
+        .preferredColorScheme(.dark)
         .onAppear {
+            hudModel.activePopoverCount += 1
             if party.role == .idle {
                 party.startDiscovery()
             }
+        }
+        .onDisappear {
+            hudModel.activePopoverCount = max(0, hudModel.activePopoverCount - 1)
+            party.stopDiscoveryIfIdle()
         }
     }
 }

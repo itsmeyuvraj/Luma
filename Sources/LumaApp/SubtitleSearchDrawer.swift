@@ -8,11 +8,13 @@ struct SubtitleSearchDrawer: View {
 
     @State private var query: String = ""
     @State private var selectedIndex: Int = 0
+    @State private var keyboardScrollTrigger: Int = 0
     @State private var previews: [String: NSImage] = [:]
     @FocusState private var isSearchFocused: Bool
 
     private var results: [SubtitleSearchResult] {
-        session.searchSubtitlesAndChapters(query: query)
+        _ = session.searchIndexRevision
+        return session.searchSubtitlesAndChapters(query: query)
     }
 
     var body: some View {
@@ -143,9 +145,9 @@ struct SubtitleSearchDrawer: View {
                         }
                     }
                     .frame(maxHeight: 280)
-                    .onChange(of: selectedIndex) { _, newValue in
-                        guard items.indices.contains(newValue) else { return }
-                        let target = items[newValue]
+                    .onChange(of: keyboardScrollTrigger) { _, _ in
+                        guard items.indices.contains(selectedIndex) else { return }
+                        let target = items[selectedIndex]
                         requestPreviewIfNeeded(for: target)
                         withAnimation(.easeOut(duration: 0.12)) {
                             proxy.scrollTo(target.id, anchor: .center)
@@ -161,15 +163,21 @@ struct SubtitleSearchDrawer: View {
             isSearchFocused = true
             session.ensureSearchIndexReady()
         }
+        .onChange(of: session.metadata?.url) { _, _ in
+            previews.removeAll()
+            selectedIndex = 0
+        }
         .onChange(of: query) { _, _ in
             selectedIndex = 0
         }
         .onKeyPress(.upArrow) {
             selectedIndex = max(0, selectedIndex - 1)
+            keyboardScrollTrigger &+= 1
             return .handled
         }
         .onKeyPress(.downArrow) {
             selectedIndex = min(max(0, results.count - 1), selectedIndex + 1)
+            keyboardScrollTrigger &+= 1
             return .handled
         }
         .onKeyPress(.escape) {
@@ -187,7 +195,7 @@ struct SubtitleSearchDrawer: View {
 
     private func requestPreviewIfNeeded(for item: SubtitleSearchResult) {
         guard previews[item.id] == nil else { return }
-        session.requestHoverThumbnail(at: item.timestamp) { _, img in
+        session.requestSearchThumbnail(at: item.timestamp) { _, img in
             guard let img else { return }
             DispatchQueue.main.async {
                 previews[item.id] = img

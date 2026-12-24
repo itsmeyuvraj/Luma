@@ -90,6 +90,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         true
     }
 
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        if let controller = windowController {
+            presentPlayerWindow(controller)
+        }
+        return true
+    }
+
     func applicationWillTerminate(_ notification: Notification) {
         windowController?.session.close()
         windowController?.session.flushHistory()
@@ -268,6 +275,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         windowController?.cycleSubtitleTrack()
     }
 
+    @objc private func skipIntroMenuAction(_ sender: Any?) {
+        windowController?.session.skipActiveIntro()
+    }
+
     @objc private func selectSubtitleTrackMenuAction(_ sender: NSMenuItem) {
         guard let id = sender.representedObject as? Int32 else { return }
         windowController?.session.selectSubtitleTrack(id: id)
@@ -421,6 +432,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         playbackMenu.addItem(.separator())
         playbackMenu.addItem(makeMenuItem(title: "Next Chapter", action: #selector(nextChapterMenuAction(_:)), key: rightKey, modifiers: [.option]))
         playbackMenu.addItem(makeMenuItem(title: "Previous Chapter", action: #selector(previousChapterMenuAction(_:)), key: leftKey, modifiers: [.option]))
+        playbackMenu.addItem(makeMenuItem(title: "Skip Intro / Outro", action: #selector(skipIntroMenuAction(_:)), key: "k"))
         playbackMenu.addItem(.separator())
         playbackMenu.addItem(makeMenuItem(title: "Next in Playlist", action: #selector(nextTrackMenuAction(_:))))
         playbackMenu.addItem(makeMenuItem(title: "Previous in Playlist", action: #selector(previousTrackMenuAction(_:))))
@@ -521,8 +533,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
     // MARK: - NSMenuItemValidation
 
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
-        // Avoid triggering bare single-key playback shortcuts while typing in NSOpenPanel, another window, or an open sheet.
-        if menuItem.keyEquivalentModifierMask.isEmpty, !menuItem.keyEquivalent.isEmpty {
+        // Prevent playback/navigation menu shortcuts without ⌘ (including ⇧←/→, ⌥←/→, ⌥I, bare keys)
+        // from hijacking text editing inside search, sheets, popovers, or open panels.
+        let mods = menuItem.keyEquivalentModifierMask
+        if !menuItem.keyEquivalent.isEmpty && !mods.contains(.command) {
             let hud = windowController?.hudModel
             if NSApp.keyWindow !== windowController?.window ||
                windowController?.window?.attachedSheet != nil ||
@@ -530,6 +544,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
                (hud?.showSubtitleSearch ?? false) ||
                (hud?.showExportSheet ?? false) ||
                (hud?.showWatchPartyPopover ?? false) ||
+               (hud?.activePopoverCount ?? 0) > 0 ||
                NSApp.keyWindow?.firstResponder is NSTextView {
                 return false
             }
@@ -552,9 +567,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         case #selector(toggleWaveformMenuAction(_:)):
             menuItem.state = (windowController?.hudModel.showWaveform ?? true) ? .on : .off
             return true
+        case #selector(toggleStatsMenuAction(_:)):
+            menuItem.state = (windowController?.hudModel.showStatsOverlay ?? false) ? .on : .off
+            return hasMedia
         case #selector(toggleColorScopesMenuAction(_:)):
             menuItem.state = (windowController?.hudModel.showColorScopes ?? false) ? .on : .off
             return hasMedia
+        case #selector(skipIntroMenuAction(_:)):
+            return hasMedia && (windowController?.session.skipIntroTarget != nil)
+        case #selector(togglePiPMenuAction(_:)):
+            return hasMedia || (windowController?.hudModel.isPiPActive ?? false)
         case #selector(skipForwardMenuAction(_:)),
              #selector(skipBackwardMenuAction(_:)),
              #selector(fineSeekForwardMenuAction(_:)),
@@ -570,7 +592,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
              #selector(clearABLoopMenuAction(_:)),
              #selector(captureScreenshotMenuAction(_:)),
              #selector(exportSelectionMenuAction(_:)),
-             #selector(togglePiPMenuAction(_:)),
              #selector(togglePlaylistMenuAction(_:)),
              #selector(cycleAspectRatioMenuAction(_:)),
              #selector(selectAspectRatioMenuAction(_:)),
@@ -739,12 +760,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
             } else {
                 title = entry.fileName
             }
-            let item = NSMenuItem(title: title, action: #selector(openRecentItemAction(_:)), keyEquivalent: "")
-            item.representedObject = entry.url
+            let item = makeMenuItem(title: title, action: #selector(openRecentItemAction(_:)), representedObject: entry.url)
             menu.addItem(item)
         }
 
         menu.addItem(.separator())
-        menu.addItem(withTitle: "Clear Menu", action: #selector(clearRecentMenuAction(_:)), keyEquivalent: "")
+        menu.addItem(makeMenuItem(title: "Clear Menu", action: #selector(clearRecentMenuAction(_:))))
     }
 }
