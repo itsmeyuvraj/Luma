@@ -10,10 +10,10 @@ public enum AudioPreset: String, CaseIterable, Identifiable, Codable, Sendable {
 
     public var displayName: String {
         switch self {
-        case .bypass: return "Studio (Bypass)"
-        case .dialogueBoost: return "Dialogue Boost"
-        case .nightMode: return "Night Mode (DRC)"
-        case .bassCinema: return "Bass & Cinema"
+        case .bypass: return "Default"
+        case .dialogueBoost: return "Clear Voices"
+        case .nightMode: return "Night Mode"
+        case .bassCinema: return "Cinema Bass"
         }
     }
 
@@ -85,8 +85,8 @@ public enum AudioOutputChannelMode: String, CaseIterable, Identifiable, Codable,
 
     public var displayName: String {
         switch self {
-        case .stereoMix: return "Stereo Downmix (Custom Matrix)"
-        case .spatialMultichannel: return "Multichannel Spatial (5.1 / 7.1)"
+        case .stereoMix: return "Stereo Mix"
+        case .spatialMultichannel: return "Surround Sound (5.1 / 7.1)"
         }
     }
 }

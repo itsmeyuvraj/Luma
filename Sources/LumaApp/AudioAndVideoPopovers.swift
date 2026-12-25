@@ -2,12 +2,12 @@ import LumaCore
 import SwiftUI
 
 enum StudioPopoverTab: String, CaseIterable, Identifiable {
-    case video = "Video"
-    case audio = "Audio"
+    case video = "Picture"
+    case audio = "Sound"
     var id: String { rawValue }
 }
 
-/// Unified Video (Aspect Ratio, Upscaling, Crop, Scopes, Shaders) & Audio (Presets, DRC, EQ) studio popover.
+/// Unified Picture & Sound studio popover.
 struct CinemaStudioPopover: View {
     @Bindable var session: MediaSession
     @Bindable var hudModel: HUDVisibilityModel
@@ -42,7 +42,7 @@ struct CinemaStudioPopover: View {
                     .buttonStyle(MetalActionButtonStyle(prominent: false))
                     .controlSize(.small)
                 } else {
-                    Button("Bypass") {
+                    Button("Reset") {
                         onUserInteraction()
                         session.applyAudioPreset(.bypass)
                     }
@@ -88,7 +88,7 @@ private struct VideoStudioSection: View {
         let enh = session.videoEnhancements
         VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Text("Aspect Ratio")
+                Text("Screen Fit")
                     .font(.system(size: 11.5, weight: .medium))
                     .foregroundStyle(.white.opacity(0.75))
                 Spacer()
@@ -112,7 +112,7 @@ private struct VideoStudioSection: View {
             }
 
             HStack {
-                Text("Upscaling")
+                Text("Picture Sharpness")
                     .font(.system(size: 11.5, weight: .medium))
                     .foregroundStyle(.white.opacity(0.75))
                 Spacer()
@@ -143,10 +143,10 @@ private struct VideoStudioSection: View {
                 }
             )) {
                 VStack(alignment: .leading, spacing: 1) {
-                    Text("Auto Cinema Black-Bar Crop")
+                    Text("Trim Black Bars Automatically")
                         .font(.system(size: 12))
                     if enh.autoCropBlackBars && session.autoCropRect != .full {
-                        Text(String(format: "Cropped %.0f%% × %.0f%%", session.autoCropRect.width * 100, session.autoCropRect.height * 100))
+                        Text(String(format: "Trimmed %.0f%% × %.0f%%", session.autoCropRect.width * 100, session.autoCropRect.height * 100))
                             .font(.system(size: 10, design: .monospaced))
                             .foregroundStyle(.orange)
                     }
@@ -163,7 +163,7 @@ private struct VideoStudioSection: View {
                     session.requestImmediateRedraw()
                 }
             )) {
-                Text("Real-Time Luma / RGB Scopes (⌥I)")
+                Text("Color & Brightness Graphs (⌥I)")
                     .font(.system(size: 12))
             }
             .toggleStyle(.switch)
@@ -171,19 +171,19 @@ private struct VideoStudioSection: View {
 
             EtchedMetalDivider()
 
-            shaderSliderRow(title: "8-Bit Deband", value: enh.debandStrength) { val in
+            shaderSliderRow(title: "Smooth Color Gradients", value: enh.debandStrength) { val in
                 var next = enh
                 next.debandStrength = val
                 session.updateVideoEnhancements(next)
             }
 
-            shaderSliderRow(title: "CAS Sharpen", value: enh.casSharpness) { val in
+            shaderSliderRow(title: "Detail Sharpening", value: enh.casSharpness) { val in
                 var next = enh
                 next.casSharpness = val
                 session.updateVideoEnhancements(next)
             }
 
-            shaderSliderRow(title: "Anime Line Restore", value: enh.animeRestoreStrength) { val in
+            shaderSliderRow(title: "Clean Animated Lines", value: enh.animeRestoreStrength) { val in
                 var next = enh
                 next.animeRestoreStrength = val
                 session.updateVideoEnhancements(next)
@@ -245,7 +245,7 @@ private struct AudioStudioSection: View {
 
             VStack(alignment: .leading, spacing: 6) {
                 HStack {
-                    Text("Preamp Boost")
+                    Text("Volume Boost")
                         .font(.system(size: 11.5))
                     Spacer()
                     Text(String(format: "%+.1f dB", state.preampDB))
@@ -267,7 +267,7 @@ private struct AudioStudioSection: View {
                 )
                 .controlSize(.small)
 
-                Toggle("Night-Mode DRC + Soft Limiter", isOn: Binding(
+                Toggle("Night Mode (Balance Loud & Quiet)", isOn: Binding(
                     get: { state.nightModeDRC },
                     set: { on in
                         onUserInteraction()
@@ -279,7 +279,7 @@ private struct AudioStudioSection: View {
                 .toggleStyle(.switch)
                 .controlSize(.small)
 
-                Toggle("Multichannel Spatial Pass-Through (5.1/7.1)", isOn: Binding(
+                Toggle("Surround Sound (5.1 / 7.1)", isOn: Binding(
                     get: { state.channelMode == .spatialMultichannel },
                     set: { on in
                         onUserInteraction()
@@ -291,7 +291,7 @@ private struct AudioStudioSection: View {
                 .toggleStyle(.switch)
                 .controlSize(.small)
 
-                Toggle("Skip Silences Automatically (2.0x)", isOn: Binding(
+                Toggle("Speed Up Silent Parts (2×)", isOn: Binding(
                     get: { session.skipSilenceEnabled },
                     set: { on in
                         onUserInteraction()
@@ -301,7 +301,7 @@ private struct AudioStudioSection: View {
                 .toggleStyle(.switch)
                 .controlSize(.small)
 
-                Toggle("Show Scrubber Audio Waveform", isOn: Binding(
+                Toggle("Show Sound Wave on Timeline", isOn: Binding(
                     get: { hudModel.showWaveform },
                     set: { enabled in
                         onUserInteraction()
@@ -314,11 +314,11 @@ private struct AudioStudioSection: View {
 
             if state.channelMode == .stereoMix {
                 EtchedMetalDivider()
-                Text("5.1 / 7.1 Downmix Balance")
+                Text("Surround Sound Mix")
                     .font(.system(size: 11, weight: .semibold))
                     .foregroundStyle(.white.opacity(0.7))
 
-                mixSlider("Center Voice", value: state.downmix.centerGain, range: 0.0...2.0) { v in
+                mixSlider("Voices", value: state.downmix.centerGain, range: 0.0...2.0) { v in
                     var next = state
                     next.downmix.centerGain = v
                     session.updateAudioMixerState(next)
@@ -328,7 +328,7 @@ private struct AudioStudioSection: View {
                     next.downmix.surroundGain = v
                     session.updateAudioMixerState(next)
                 }
-                mixSlider("LFE Bass", value: state.downmix.lfeGain, range: 0.0...1.5) { v in
+                mixSlider("Deep Bass", value: state.downmix.lfeGain, range: 0.0...1.5) { v in
                     var next = state
                     next.downmix.lfeGain = v
                     session.updateAudioMixerState(next)
@@ -337,7 +337,7 @@ private struct AudioStudioSection: View {
 
             EtchedMetalDivider()
 
-            Text("10-Band Parametric EQ")
+            Text("Equalizer")
                 .font(.system(size: 11, weight: .semibold))
                 .foregroundStyle(.white.opacity(0.7))
 
@@ -411,8 +411,8 @@ private struct AudioStudioSection: View {
 
     private func presetLabel(_ preset: AudioPreset) -> String {
         switch preset {
-        case .bypass: return "Studio"
-        case .dialogueBoost: return "Dialogue"
+        case .bypass: return "Default"
+        case .dialogueBoost: return "Voices"
         case .nightMode: return "Night"
         case .bassCinema: return "Cinema"
         }

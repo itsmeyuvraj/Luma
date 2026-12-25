@@ -572,12 +572,12 @@ public final class WatchPartyService: @unchecked Sendable {
                 self.role = .hosting
                 self.roomName = title
                 self.activePIN = normalizedPin
-                self.statusMessage = "Hosting \"\(title)\""
+                self.statusMessage = "Room ready: \"\(title)\""
                 self.startHeartbeatTimer()
             }
         } catch {
             DispatchQueue.main.async {
-                self.statusMessage = "Failed to host room: \(error.localizedDescription)"
+                self.statusMessage = "Couldn't start room: \(error.localizedDescription)"
             }
         }
     }
@@ -589,7 +589,7 @@ public final class WatchPartyService: @unchecked Sendable {
         transport.startBrowsing()
         DispatchQueue.main.async {
             if isIdle && self.statusMessage.isEmpty {
-                self.statusMessage = "Scanning LAN for Luma rooms…"
+                self.statusMessage = "Looking for nearby Watch Together rooms…"
             }
         }
     }
@@ -601,7 +601,7 @@ public final class WatchPartyService: @unchecked Sendable {
         guard isIdle else { return }
         transport.stopAll()
         DispatchQueue.main.async {
-            if self.role == .idle && self.statusMessage == "Scanning LAN for Luma rooms…" {
+            if self.role == .idle && self.statusMessage == "Looking for nearby Watch Together rooms…" {
                 self.statusMessage = ""
             }
         }
@@ -611,7 +611,7 @@ public final class WatchPartyService: @unchecked Sendable {
         leaveRoom()
         guard let fingerprint = localMediaFingerprintProvider?() else {
             DispatchQueue.main.async {
-                self.statusMessage = "Open the matching video file before joining a room."
+                self.statusMessage = "Open the same video file before joining a room."
             }
             return
         }
@@ -725,14 +725,14 @@ public final class WatchPartyService: @unchecked Sendable {
             lock.unlock()
             if let requiredPin, requiredPin != (clientPin ?? "") {
                 let st = localPlaybackSnapshot()
-                conn.send(.welcome(accepted: false, hostID: localPeerID, hostName: localPeerName, reason: "Incorrect room PIN.", currentPTS: st.pts, isPlaying: st.isPlaying, rate: st.rate))
+                conn.send(.welcome(accepted: false, hostID: localPeerID, hostName: localPeerName, reason: "Wrong room passcode.", currentPTS: st.pts, isPlaying: st.isPlaying, rate: st.rate))
                 conn.close()
                 return
             }
             if let localFP = localMediaFingerprintProvider?(),
                localFP != clientFP {
                 let st = localPlaybackSnapshot()
-                conn.send(.welcome(accepted: false, hostID: localPeerID, hostName: localPeerName, reason: "Media file fingerprint mismatch.", currentPTS: st.pts, isPlaying: st.isPlaying, rate: st.rate))
+                conn.send(.welcome(accepted: false, hostID: localPeerID, hostName: localPeerName, reason: "Please open the same video file as the host.", currentPTS: st.pts, isPlaying: st.isPlaying, rate: st.rate))
                 conn.close()
                 return
             }
@@ -761,12 +761,12 @@ public final class WatchPartyService: @unchecked Sendable {
         switch msg {
         case .welcome(let accepted, let hostID, let hostName, let reason, let hostPTS, let isPlaying, let rate):
             guard accepted else {
-                leaveRoom(statusMessage: reason ?? "Host rejected connection.")
+                leaveRoom(statusMessage: reason ?? "Couldn't join the room.")
                 return
             }
             DispatchQueue.main.async {
                 self.connectedPeers = [WatchPartyPeer(id: hostID, name: "\(hostName) (Host)")]
-                self.statusMessage = "Synced with \(hostName)"
+                self.statusMessage = "Watching with \(hostName)"
             }
             performRemoteAction {
                 self.onApplyRemoteSeek?(hostPTS, isPlaying, rate)

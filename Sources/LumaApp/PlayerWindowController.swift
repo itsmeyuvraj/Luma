@@ -163,12 +163,12 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate {
                 if session.metadata != nil {
                     do {
                         try session.loadExternalSubtitle(url: first)
-                        showToast("Loaded subtitle: \(first.lastPathComponent)")
+                        showToast("Added subtitle: \(first.lastPathComponent)")
                     } catch {
-                        showToast("Failed subtitle: \(error.localizedDescription)")
+                        showToast("Couldn't open subtitle: \(error.localizedDescription)")
                     }
                 } else {
-                    showToast("Open a video file before loading subtitles")
+                    showToast("Open a video first before adding subtitles")
                 }
                 revealHUDTemporarily()
                 return
@@ -191,12 +191,12 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate {
                 if session.metadata != nil {
                     do {
                         try session.loadExternalSubtitle(url: sub)
-                        showToast("Loaded subtitle: \(sub.lastPathComponent)")
+                        showToast("Added subtitle: \(sub.lastPathComponent)")
                     } catch {
-                        showToast("Failed subtitle: \(error.localizedDescription)")
+                        showToast("Couldn't open subtitle: \(error.localizedDescription)")
                     }
                 } else {
-                    showToast("Open a video file before loading subtitles")
+                    showToast("Open a video first before adding subtitles")
                 }
                 revealHUDTemporarily()
             }
@@ -279,7 +279,7 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate {
         panel.canChooseDirectories = false
         panel.allowsMultipleSelection = true
         panel.allowedContentTypes = [.movie, .audiovisualContent, .audio, .item]
-        panel.message = appendToPlaylist ? "Add media files to playlist" : "Select media files to play with Luma"
+        panel.message = appendToPlaylist ? "Choose files to add to your playlist" : "Choose a video or sound file to play"
 
         let handler: (NSApplication.ModalResponse) -> Void = { [weak self] response in
             guard response == .OK, !panel.urls.isEmpty else { return }
@@ -314,9 +314,9 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate {
             if response == .OK, let url = panel.url {
                 do {
                     try self.session.loadExternalSubtitle(url: url)
-                    self.showToast("Loaded subtitle: \(url.lastPathComponent)")
+                    self.showToast("Added subtitle: \(url.lastPathComponent)")
                 } catch {
-                    self.showToast("Failed subtitle: \(error.localizedDescription)")
+                    self.showToast("Couldn't open subtitle: \(error.localizedDescription)")
                 }
                 self.revealHUDTemporarily()
             }
@@ -513,14 +513,14 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate {
             win.resizeIncrements = NSSize(width: 1, height: 1)
         }
         videoView.requestPausedRedraw()
-        showToast("Aspect Ratio: \(mode.displayName)")
+        showToast("Screen Fit: \(mode.displayName)")
         revealHUDTemporarily()
     }
 
     func setScalingMode(_ mode: VideoScalingMode) {
         session.setScalingMode(mode)
         videoView.requestPausedRedraw()
-        showToast("Upscaling: \(mode.shortName)")
+        showToast("Sharpness: \(mode.shortName)")
         revealHUDTemporarily()
     }
 
@@ -564,11 +564,11 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate {
         guard session.metadata != nil else { return }
         session.toggleABLoop()
         if let a = session.loopStart, let b = session.loopEnd {
-            showToast("A-B Loop: \(Self.formatShortTime(a)) – \(Self.formatShortTime(b))")
+            showToast("Loop: \(Self.formatShortTime(a)) – \(Self.formatShortTime(b))")
         } else if let a = session.loopStart {
-            showToast("Loop A marked: \(Self.formatShortTime(a)) (press L for B)")
+            showToast("Loop start set: \(Self.formatShortTime(a)) (press L for end)")
         } else {
-            showToast("A-B Loop cleared")
+            showToast("Loop turned off")
         }
         revealHUDTemporarily()
     }
@@ -576,7 +576,7 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate {
     func clearABLoopWithToast() {
         guard session.metadata != nil else { return }
         session.clearABLoop()
-        showToast("A-B Loop cleared")
+        showToast("Loop turned off")
         revealHUDTemporarily()
     }
 
@@ -606,25 +606,25 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate {
 
     func adjustSubtitleDelayWithToast(_ delta: TimeInterval) {
         session.adjustSubtitleDelay(delta)
-        showToast(String(format: "Subtitle Delay: %+.1fs", session.subtitleDelay))
+        showToast(String(format: "Subtitle Sync: %+.1fs", session.subtitleDelay))
         revealHUDTemporarily()
     }
 
     func resetSubtitleDelayWithToast() {
         session.resetSubtitleDelay()
-        showToast("Subtitle Delay: 0.0s")
+        showToast("Subtitle Sync: 0.0s")
         revealHUDTemporarily()
     }
 
     func adjustAudioDelayWithToast(_ delta: TimeInterval) {
         session.adjustAudioDelay(delta)
-        showToast(String(format: "Audio Delay: %+.0fms", session.audioDelay * 1000))
+        showToast(String(format: "Sound Sync: %+.0f ms", session.audioDelay * 1000))
         revealHUDTemporarily()
     }
 
     func resetAudioDelayWithToast() {
         session.resetAudioDelay()
-        showToast("Audio Delay: 0ms")
+        showToast("Sound Sync: 0 ms")
         revealHUDTemporarily()
     }
 
@@ -765,7 +765,7 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate {
         panel.canChooseFiles = true
         panel.canChooseDirectories = false
         panel.allowsMultipleSelection = false
-        panel.title = "Select Secondary Subtitle File (Bilingual)"
+        panel.title = "Choose a Second Subtitle File"
         panel.allowedContentTypes = [
             UTType(filenameExtension: "srt"),
             UTType(filenameExtension: "vtt"),
@@ -777,9 +777,9 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate {
             guard let self else { return }
             do {
                 try self.session.loadSecondaryExternalSubtitle(url: url)
-                self.showToast("Secondary Sub: \(url.lastPathComponent)")
+                self.showToast("Second subtitle: \(url.lastPathComponent)")
             } catch {
-                self.showToast("Failed secondary subtitle: \(error.localizedDescription)")
+                self.showToast("Couldn't open second subtitle: \(error.localizedDescription)")
             }
             self.revealHUDTemporarily()
         }
@@ -1074,7 +1074,7 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate {
                     try session.loadExternalSubtitle(url: option.url)
                     showToast("Subtitles: \(option.displayName)")
                 } catch {
-                    showToast("Failed subtitle: \(error.localizedDescription)")
+                    showToast("Couldn't open subtitle: \(error.localizedDescription)")
                 }
             }
         } else {

@@ -23,17 +23,52 @@ public struct MediaTrackInfo: Identifiable, Hashable, Sendable {
 
     public var displayName: String {
         var parts: [String] = []
-        if let title, !title.isEmpty {
+        if let title, !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             parts.append(title)
         }
-        if let language, !language.isEmpty {
-            parts.append(language.uppercased())
+        if let language, !language.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            let trimmed = language.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed.lowercased() != "und" {
+                let localized = Locale.current.localizedString(forLanguageCode: trimmed) ?? trimmed.uppercased()
+                let alreadyIncluded = parts.contains { $0.localizedCaseInsensitiveContains(localized) }
+                if !alreadyIncluded {
+                    parts.append(localized)
+                }
+            }
         }
-        parts.append(codecName.uppercased())
-        if kind == .audio, channels > 0 {
-            parts.append("\(channels)ch")
-        } else if kind == .video, width > 0, height > 0 {
-            parts.append("\(width)x\(height)")
+        switch kind {
+        case .audio:
+            if channels == 1 {
+                parts.append("Mono")
+            } else if channels == 2 {
+                parts.append("Stereo")
+            } else if channels == 6 {
+                parts.append("5.1 Surround")
+            } else if channels == 8 {
+                parts.append("7.1 Surround")
+            } else if channels > 0 {
+                parts.append("\(channels) Channels")
+            }
+            if parts.isEmpty {
+                parts.append(codecName.uppercased())
+            }
+        case .subtitle:
+            let lowerCodec = codecName.lowercased()
+            if parts.isEmpty {
+                if lowerCodec.contains("pgs") || lowerCodec.contains("dvd") || lowerCodec.contains("vob") {
+                    parts.append("Image Subtitles")
+                } else {
+                    parts.append("Subtitles")
+                }
+            } else if lowerCodec.contains("pgs") || lowerCodec.contains("dvd") || lowerCodec.contains("vob") {
+                parts.append("Image")
+            }
+        case .video:
+            if width > 0, height > 0 {
+                parts.append("\(width)×\(height)")
+            } else if parts.isEmpty {
+                parts.append(codecName.uppercased())
+            }
         }
         return parts.joined(separator: " • ")
     }
@@ -136,20 +171,17 @@ public struct VideoColorInfo: Hashable, Sendable {
     public var summaryLabel: String {
         if let dovi {
             if dovi.profile > 0 {
-                return "Dolby Vision P\(dovi.profile)"
+                return "Dolby Vision"
             }
             if dovi.hasHDR10Plus {
-                return "BT.2020 / HDR10+"
+                return "HDR10+"
             }
         }
-        let gamut = isWideGamutBT2020 ? "BT.2020" : (matrix == .bt601 ? "BT.601" : "BT.709")
-        let trc: String
         switch transfer {
-        case .sdr: trc = "SDR"
-        case .pq: trc = "HDR10 (PQ)"
-        case .hlg: trc = "HLG"
+        case .sdr: return "Standard (SDR)"
+        case .pq: return "HDR10"
+        case .hlg: return "HLG HDR"
         }
-        return "\(gamut) / \(trc)"
     }
 
     public static let defaultSDR = VideoColorInfo(
@@ -449,19 +481,19 @@ public enum VideoScalingMode: Int32, CaseIterable, Identifiable, Sendable {
 
     public var displayName: String {
         switch self {
-        case .bilinear: return "Bilinear (Low Power)"
-        case .bicubic: return "Bicubic (Balanced)"
-        case .lanczos3: return "Lanczos-3 (Sharp)"
-        case .metalFX: return "MetalFX Spatial (AI Upscale)"
+        case .bilinear: return "Battery Saver"
+        case .bicubic: return "Standard"
+        case .lanczos3: return "Crisp Detail"
+        case .metalFX: return "AI Enhanced"
         }
     }
 
     public var shortName: String {
         switch self {
-        case .bilinear: return "Bilinear"
-        case .bicubic: return "Bicubic"
-        case .lanczos3: return "Lanczos-3"
-        case .metalFX: return "MetalFX"
+        case .bilinear: return "Battery Saver"
+        case .bicubic: return "Standard"
+        case .lanczos3: return "Crisp"
+        case .metalFX: return "AI Enhanced"
         }
     }
 }
@@ -556,13 +588,13 @@ public enum VideoAspectRatioMode: String, CaseIterable, Identifiable, Sendable {
     public var displayName: String {
         switch self {
         case .original: return "Original (Auto)"
-        case .ratio16x9: return "16:9 (Widescreen)"
-        case .ratio16x10: return "16:10 (Mac Display)"
-        case .ratio21x9: return "21:9 (Cinema)"
-        case .ratio4x3: return "4:3 (Classic)"
-        case .ratio1x1: return "1:1 (Square)"
-        case .fill: return "Fill Window (Crop)"
-        case .stretch: return "Stretch to Window"
+        case .ratio16x9: return "Widescreen (16:9)"
+        case .ratio16x10: return "Mac Screen (16:10)"
+        case .ratio21x9: return "Ultrawide Cinema (21:9)"
+        case .ratio4x3: return "Classic TV (4:3)"
+        case .ratio1x1: return "Square (1:1)"
+        case .fill: return "Fill Window"
+        case .stretch: return "Stretch to Fit"
         }
     }
 
@@ -601,10 +633,10 @@ public enum SubtitleFontStyle: String, CaseIterable, Identifiable, Sendable {
 
     public var displayName: String {
         switch self {
-        case .avenirNext: return "Avenir Next (Cinema)"
-        case .helveticaNeue: return "Helvetica Neue"
-        case .sfPro: return "SF Pro Rounded"
-        case .serif: return "New York Serif"
+        case .avenirNext: return "Modern Sans"
+        case .helveticaNeue: return "Classic Clean"
+        case .sfPro: return "Soft Rounded"
+        case .serif: return "Book Serif"
         }
     }
 }
@@ -617,8 +649,8 @@ public enum SubtitleBackgroundStyle: String, CaseIterable, Identifiable, Sendabl
 
     public var displayName: String {
         switch self {
-        case .shadow: return "Drop Shadow (Clean)"
-        case .softPill: return "Translucent Pill"
+        case .shadow: return "Soft Shadow"
+        case .softPill: return "Dark Box"
         }
     }
 }

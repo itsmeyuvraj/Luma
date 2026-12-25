@@ -11,10 +11,10 @@ public enum AudioExtractionError: Error, LocalizedError {
 
     public var errorDescription: String? {
         switch self {
-        case .openFailed(let msg): return "Audio extraction failed: \(msg)"
-        case .noAudioStream: return "No audio track found in media file."
-        case .writerInitFailed(let msg): return "Failed to write temporary audio file: \(msg)"
-        case .cancelled: return "Audio extraction cancelled."
+        case .openFailed(let msg): return "Couldn't read sound from this file: \(msg)"
+        case .noAudioStream: return "This video doesn't have a sound track."
+        case .writerInitFailed(let msg): return "Couldn't prepare temporary sound file: \(msg)"
+        case .cancelled: return "Sound reading was cancelled."
         }
     }
 }

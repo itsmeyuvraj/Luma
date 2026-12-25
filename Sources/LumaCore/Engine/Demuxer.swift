@@ -8,9 +8,9 @@ public enum DemuxerError: Error, LocalizedError {
 
     public var errorDescription: String? {
         switch self {
-        case .openFailed(let msg): return "Failed to open media: \(msg)"
-        case .streamInfoFailed(let msg): return "Failed to probe streams: \(msg)"
-        case .noPlayableStreams: return "No playable video or audio streams found."
+        case .openFailed(let msg): return "Couldn't open this file: \(msg)"
+        case .streamInfoFailed(let msg): return "Couldn't read video or sound details: \(msg)"
+        case .noPlayableStreams: return "No playable video or audio found in this file."
         }
     }
 }

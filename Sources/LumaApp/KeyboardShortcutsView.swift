@@ -22,51 +22,51 @@ enum LumaShortcutsCatalog {
             items: [
                 ShortcutItem(title: "Play / Pause", keys: ["Space"]),
                 ShortcutItem(title: "Skip Forward / Back 5s", keys: ["←", "→"]),
-                ShortcutItem(title: "Fine Seek ±1s", keys: ["⇧", "← / →"]),
-                ShortcutItem(title: "Frame Step Back / Forward", keys: [",", "."]),
+                ShortcutItem(title: "Nudge Forward / Back 1s", keys: ["⇧", "← / →"]),
+                ShortcutItem(title: "Previous / Next Frame", keys: [",", "."]),
                 ShortcutItem(title: "Previous / Next Chapter", keys: ["⌥", "← / →"]),
-                ShortcutItem(title: "Skip Intro / Outro", keys: ["K"]),
-                ShortcutItem(title: "A-B Loop Mark / Clear", keys: ["L"]),
-                ShortcutItem(title: "Speed Slower / Faster", keys: ["[", "]"]),
-                ShortcutItem(title: "Reset Playback Speed (1.0x)", keys: ["⌫"])
+                ShortcutItem(title: "Skip Intro / Credits", keys: ["K"]),
+                ShortcutItem(title: "Mark Loop Start / End", keys: ["L"]),
+                ShortcutItem(title: "Slower / Faster Speed", keys: ["[", "]"]),
+                ShortcutItem(title: "Normal Speed (1x)", keys: ["⌫"])
             ]
         ),
         ShortcutSection(
-            title: "Video & Display",
+            title: "Picture & Display",
             icon: "rectangle.on.rectangle",
             items: [
-                ShortcutItem(title: "Toggle Fullscreen", keys: ["F"]),
-                ShortcutItem(title: "Double-Click Video Fullscreen", keys: ["2× Click"]),
+                ShortcutItem(title: "Enter / Exit Fullscreen", keys: ["F"]),
+                ShortcutItem(title: "Double-Click Video for Fullscreen", keys: ["2× Click"]),
                 ShortcutItem(title: "Picture in Picture", keys: ["⌥", "⌘", "P"]),
-                ShortcutItem(title: "Cycle Aspect Ratio", keys: ["R"]),
-                ShortcutItem(title: "Toggle Pipeline Stats", keys: ["I"]),
-                ShortcutItem(title: "Real-Time GPU Color Scopes", keys: ["⌥", "I"])
+                ShortcutItem(title: "Change Screen Fit", keys: ["R"]),
+                ShortcutItem(title: "Video & Sound Info", keys: ["I"]),
+                ShortcutItem(title: "Color & Brightness Graphs", keys: ["⌥", "I"])
             ]
         ),
         ShortcutSection(
-            title: "Audio & Subtitles",
+            title: "Sound & Subtitles",
             icon: "captions.bubble",
             items: [
                 ShortcutItem(title: "Volume Up / Down", keys: ["↑", "↓"]),
                 ShortcutItem(title: "Mute / Unmute", keys: ["M"]),
-                ShortcutItem(title: "Cycle Audio Track", keys: ["A"]),
-                ShortcutItem(title: "Audio Sync Delay ±50ms", keys: ["B", "N"]),
-                ShortcutItem(title: "Cycle Subtitle Track", keys: ["S"]),
-                ShortcutItem(title: "Subtitle Timing ±0.1s", keys: ["G", "H"]),
-                ShortcutItem(title: "Search Subtitles & Chapters", keys: ["⌘", "F"]),
-                ShortcutItem(title: "Word Dictionary Lookup", keys: ["⌥", "Click"])
+                ShortcutItem(title: "Next Audio Track", keys: ["A"]),
+                ShortcutItem(title: "Sound Sync ±50 ms", keys: ["B", "N"]),
+                ShortcutItem(title: "Next Subtitle Track", keys: ["S"]),
+                ShortcutItem(title: "Subtitle Sync ±0.1s", keys: ["G", "H"]),
+                ShortcutItem(title: "Search Words & Chapters", keys: ["⌘", "F"]),
+                ShortcutItem(title: "Look Up Word Definition", keys: ["⌥", "Click"])
             ]
         ),
         ShortcutSection(
             title: "Files, Playlist & App",
             icon: "folder",
             items: [
-                ShortcutItem(title: "Open Media File", keys: ["⌘", "O"]),
-                ShortcutItem(title: "Open Media (Quick Key)", keys: ["O"]),
-                ShortcutItem(title: "Toggle Playlist Drawer", keys: ["P"]),
-                ShortcutItem(title: "Save HDR/SDR Screenshot", keys: ["⌘", "S"]),
-                ShortcutItem(title: "Export A-B Loop Clip / GIF", keys: ["⇧", "⌘", "E"]),
-                ShortcutItem(title: "LAN Watch Together", keys: ["⌘", "⇧", "W"]),
+                ShortcutItem(title: "Open File", keys: ["⌘", "O"]),
+                ShortcutItem(title: "Open File (Quick Key)", keys: ["O"]),
+                ShortcutItem(title: "Show / Hide Playlist", keys: ["P"]),
+                ShortcutItem(title: "Save Screenshot", keys: ["⌘", "S"]),
+                ShortcutItem(title: "Export Clip or GIF", keys: ["⇧", "⌘", "E"]),
+                ShortcutItem(title: "Watch Together", keys: ["⌘", "⇧", "W"]),
                 ShortcutItem(title: "Keyboard Shortcuts", keys: ["⌘", "/"]),
                 ShortcutItem(title: "Quit Luma", keys: ["⌘", "Q"])
             ]
@@ -98,7 +98,7 @@ struct KeyboardShortcutsDialogView: View {
                         Text("Keyboard Shortcuts")
                             .font(.system(size: 18, weight: .semibold, design: .rounded))
                             .foregroundStyle(.white)
-                        Text("Every playback, audio, subtitle, and display shortcut in Luma")
+                        Text("Every playback, sound, subtitle, and display shortcut in Luma")
                             .font(.system(size: 11.5))
                             .foregroundStyle(.white.opacity(0.62))
                     }

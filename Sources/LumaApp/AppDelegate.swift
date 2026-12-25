@@ -405,15 +405,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         let fileMenuItem = NSMenuItem()
         mainMenu.addItem(fileMenuItem)
         let fileMenu = NSMenu(title: "File")
-        fileMenu.addItem(makeMenuItem(title: "Open Media…", action: #selector(openFileMenuAction(_:)), key: "o", modifiers: [.command]))
+        fileMenu.addItem(makeMenuItem(title: "Open File…", action: #selector(openFileMenuAction(_:)), key: "o", modifiers: [.command]))
         fileMenu.addItem(makeMenuItem(title: "Add to Playlist…", action: #selector(addToPlaylistMenuAction(_:))))
         fileMenu.addItem(makeSubmenuItem(title: "Open Recent", assignTo: &openRecentMenu))
         fileMenu.addItem(.separator())
-        fileMenu.addItem(makeMenuItem(title: "Load Subtitle…", action: #selector(openSubtitleMenuAction(_:))))
-        fileMenu.addItem(makeMenuItem(title: "Load Secondary Subtitle…", action: #selector(openSecondarySubtitleMenuAction(_:))))
+        fileMenu.addItem(makeMenuItem(title: "Add Subtitle File…", action: #selector(openSubtitleMenuAction(_:))))
+        fileMenu.addItem(makeMenuItem(title: "Add Second Subtitle…", action: #selector(openSecondarySubtitleMenuAction(_:))))
         fileMenu.addItem(.separator())
         fileMenu.addItem(makeMenuItem(title: "Save Screenshot", action: #selector(captureScreenshotMenuAction(_:)), key: "s", modifiers: [.command]))
-        fileMenu.addItem(makeMenuItem(title: "Export A-B Clip / GIF…", action: #selector(exportSelectionMenuAction(_:)), key: "e", modifiers: [.command, .shift]))
+        fileMenu.addItem(makeMenuItem(title: "Export Clip or GIF…", action: #selector(exportSelectionMenuAction(_:)), key: "e", modifiers: [.command, .shift]))
         fileMenuItem.submenu = fileMenu
 
         // Playback Menu
@@ -425,82 +425,82 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         playbackMenu.addItem(.separator())
         playbackMenu.addItem(makeMenuItem(title: "Skip Forward 5s", action: #selector(skipForwardMenuAction(_:)), key: rightKey))
         playbackMenu.addItem(makeMenuItem(title: "Skip Backward 5s", action: #selector(skipBackwardMenuAction(_:)), key: leftKey))
-        playbackMenu.addItem(makeMenuItem(title: "Fine Seek Forward 1s", action: #selector(fineSeekForwardMenuAction(_:)), key: rightKey, modifiers: [.shift]))
-        playbackMenu.addItem(makeMenuItem(title: "Fine Seek Backward 1s", action: #selector(fineSeekBackwardMenuAction(_:)), key: leftKey, modifiers: [.shift]))
-        playbackMenu.addItem(makeMenuItem(title: "Step Forward 1 Frame", action: #selector(stepForwardFrameMenuAction(_:)), key: "."))
-        playbackMenu.addItem(makeMenuItem(title: "Step Backward 1 Frame", action: #selector(stepBackwardFrameMenuAction(_:)), key: ","))
+        playbackMenu.addItem(makeMenuItem(title: "Nudge Forward 1s", action: #selector(fineSeekForwardMenuAction(_:)), key: rightKey, modifiers: [.shift]))
+        playbackMenu.addItem(makeMenuItem(title: "Nudge Backward 1s", action: #selector(fineSeekBackwardMenuAction(_:)), key: leftKey, modifiers: [.shift]))
+        playbackMenu.addItem(makeMenuItem(title: "Next Frame", action: #selector(stepForwardFrameMenuAction(_:)), key: "."))
+        playbackMenu.addItem(makeMenuItem(title: "Previous Frame", action: #selector(stepBackwardFrameMenuAction(_:)), key: ","))
         playbackMenu.addItem(.separator())
         playbackMenu.addItem(makeMenuItem(title: "Next Chapter", action: #selector(nextChapterMenuAction(_:)), key: rightKey, modifiers: [.option]))
         playbackMenu.addItem(makeMenuItem(title: "Previous Chapter", action: #selector(previousChapterMenuAction(_:)), key: leftKey, modifiers: [.option]))
-        playbackMenu.addItem(makeMenuItem(title: "Skip Intro / Outro", action: #selector(skipIntroMenuAction(_:)), key: "k"))
+        playbackMenu.addItem(makeMenuItem(title: "Skip Intro / Credits", action: #selector(skipIntroMenuAction(_:)), key: "k"))
         playbackMenu.addItem(.separator())
         playbackMenu.addItem(makeMenuItem(title: "Next in Playlist", action: #selector(nextTrackMenuAction(_:))))
         playbackMenu.addItem(makeMenuItem(title: "Previous in Playlist", action: #selector(previousTrackMenuAction(_:))))
         playbackMenu.addItem(.separator())
         playbackMenu.addItem(makeSubmenuItem(title: "Playback Speed", assignTo: &speedMenu))
-        playbackMenu.addItem(makeMenuItem(title: "Decrease Speed (-0.25x)", action: #selector(decreaseSpeedMenuAction(_:)), key: "["))
-        playbackMenu.addItem(makeMenuItem(title: "Increase Speed (+0.25x)", action: #selector(increaseSpeedMenuAction(_:)), key: "]"))
-        playbackMenu.addItem(makeMenuItem(title: "Reset Speed (1.0x)", action: #selector(resetSpeedMenuAction(_:)), key: backspaceKey))
+        playbackMenu.addItem(makeMenuItem(title: "Slower (-0.25x)", action: #selector(decreaseSpeedMenuAction(_:)), key: "["))
+        playbackMenu.addItem(makeMenuItem(title: "Faster (+0.25x)", action: #selector(increaseSpeedMenuAction(_:)), key: "]"))
+        playbackMenu.addItem(makeMenuItem(title: "Normal Speed (1x)", action: #selector(resetSpeedMenuAction(_:)), key: backspaceKey))
         playbackMenu.addItem(.separator())
-        playbackMenu.addItem(makeMenuItem(title: "Toggle A-B Loop", action: #selector(toggleABLoopMenuAction(_:)), key: "l"))
-        playbackMenu.addItem(makeMenuItem(title: "Clear A-B Loop", action: #selector(clearABLoopMenuAction(_:))))
+        playbackMenu.addItem(makeMenuItem(title: "Loop Section", action: #selector(toggleABLoopMenuAction(_:)), key: "l"))
+        playbackMenu.addItem(makeMenuItem(title: "Turn Off Loop", action: #selector(clearABLoopMenuAction(_:))))
         playbackMenu.addItem(.separator())
-        playbackMenu.addItem(makeMenuItem(title: "LAN Watch Together…", action: #selector(toggleWatchPartyMenuAction(_:)), key: "w", modifiers: [.command, .shift]))
+        playbackMenu.addItem(makeMenuItem(title: "Watch Together…", action: #selector(toggleWatchPartyMenuAction(_:)), key: "w", modifiers: [.command, .shift]))
         playbackMenuItem.submenu = playbackMenu
 
         // Video Menu
         let videoMenuItem = NSMenuItem()
         mainMenu.addItem(videoMenuItem)
         let videoMenu = NSMenu(title: "Video")
-        videoMenu.addItem(makeMenuItem(title: "Toggle Fullscreen", action: #selector(toggleFullscreenMenuAction(_:)), key: "f"))
+        videoMenu.addItem(makeMenuItem(title: "Enter Fullscreen", action: #selector(toggleFullscreenMenuAction(_:)), key: "f"))
         videoMenu.addItem(makeMenuItem(title: "Picture in Picture", action: #selector(togglePiPMenuAction(_:)), key: "p", modifiers: [.command, .option]))
-        videoMenu.addItem(makeMenuItem(title: "Toggle Pipeline Stats", action: #selector(toggleStatsMenuAction(_:)), key: "i"))
-        videoMenu.addItem(makeMenuItem(title: "Real-Time GPU Color Scopes", action: #selector(toggleColorScopesMenuAction(_:)), key: "i", modifiers: [.option]))
-        videoMenu.addItem(makeMenuItem(title: "Toggle Playlist Drawer", action: #selector(togglePlaylistMenuAction(_:)), key: "p"))
+        videoMenu.addItem(makeMenuItem(title: "Video & Sound Info", action: #selector(toggleStatsMenuAction(_:)), key: "i"))
+        videoMenu.addItem(makeMenuItem(title: "Color & Brightness Graphs", action: #selector(toggleColorScopesMenuAction(_:)), key: "i", modifiers: [.option]))
+        videoMenu.addItem(makeMenuItem(title: "Show Playlist", action: #selector(togglePlaylistMenuAction(_:)), key: "p"))
         videoMenu.addItem(.separator())
-        videoMenu.addItem(makeMenuItem(title: "Cycle Aspect Ratio", action: #selector(cycleAspectRatioMenuAction(_:)), key: "r"))
-        videoMenu.addItem(makeSubmenuItem(title: "Aspect Ratio", assignTo: &aspectRatioMenu))
-        videoMenu.addItem(makeSubmenuItem(title: "Metal Upscaling", assignTo: &upscalingMenu))
+        videoMenu.addItem(makeMenuItem(title: "Next Screen Fit", action: #selector(cycleAspectRatioMenuAction(_:)), key: "r"))
+        videoMenu.addItem(makeSubmenuItem(title: "Screen Fit", assignTo: &aspectRatioMenu))
+        videoMenu.addItem(makeSubmenuItem(title: "Picture Sharpness", assignTo: &upscalingMenu))
         videoMenuItem.submenu = videoMenu
 
         // Audio Menu
         let audioMenuItem = NSMenuItem()
         mainMenu.addItem(audioMenuItem)
         let audioMenu = NSMenu(title: "Audio")
-        audioMenu.addItem(makeMenuItem(title: "Cycle Audio Track", action: #selector(cycleAudioTrackMenuAction(_:)), key: "a"))
+        audioMenu.addItem(makeMenuItem(title: "Next Audio Track", action: #selector(cycleAudioTrackMenuAction(_:)), key: "a"))
         audioMenu.addItem(makeSubmenuItem(title: "Audio Track", assignTo: &audioTrackMenu))
         audioMenu.addItem(.separator())
-        audioMenu.addItem(makeMenuItem(title: "Volume Up (+5%)", action: #selector(volumeUpMenuAction(_:)), key: upKey))
-        audioMenu.addItem(makeMenuItem(title: "Volume Down (-5%)", action: #selector(volumeDownMenuAction(_:)), key: downKey))
+        audioMenu.addItem(makeMenuItem(title: "Volume Up", action: #selector(volumeUpMenuAction(_:)), key: upKey))
+        audioMenu.addItem(makeMenuItem(title: "Volume Down", action: #selector(volumeDownMenuAction(_:)), key: downKey))
         audioMenu.addItem(makeMenuItem(title: "Mute / Unmute", action: #selector(toggleMuteMenuAction(_:)), key: "m"))
         audioMenu.addItem(.separator())
-        audioMenu.addItem(makeMenuItem(title: "Audio Delay -50 ms", action: #selector(audioDelayEarlierMenuAction(_:)), key: "b"))
-        audioMenu.addItem(makeMenuItem(title: "Audio Delay +50 ms", action: #selector(audioDelayLaterMenuAction(_:)), key: "n"))
-        audioMenu.addItem(makeMenuItem(title: "Reset Audio Delay (0 ms)", action: #selector(resetAudioDelayMenuAction(_:))))
+        audioMenu.addItem(makeMenuItem(title: "Sound Earlier (-50 ms)", action: #selector(audioDelayEarlierMenuAction(_:)), key: "b"))
+        audioMenu.addItem(makeMenuItem(title: "Sound Later (+50 ms)", action: #selector(audioDelayLaterMenuAction(_:)), key: "n"))
+        audioMenu.addItem(makeMenuItem(title: "Reset Sound Sync", action: #selector(resetAudioDelayMenuAction(_:))))
         audioMenu.addItem(.separator())
-        audioMenu.addItem(makeMenuItem(title: "Multichannel Spatial Output (5.1/7.1)", action: #selector(toggleSpatialAudioMenuAction(_:))))
-        audioMenu.addItem(makeMenuItem(title: "Skip Silences Automatically (2.0x)", action: #selector(toggleSkipSilencesMenuAction(_:))))
-        audioMenu.addItem(makeMenuItem(title: "Show Scrubber Audio Waveform", action: #selector(toggleWaveformMenuAction(_:))))
+        audioMenu.addItem(makeMenuItem(title: "Surround Sound (5.1 / 7.1)", action: #selector(toggleSpatialAudioMenuAction(_:))))
+        audioMenu.addItem(makeMenuItem(title: "Speed Up Silent Parts", action: #selector(toggleSkipSilencesMenuAction(_:))))
+        audioMenu.addItem(makeMenuItem(title: "Show Sound Wave on Timeline", action: #selector(toggleWaveformMenuAction(_:))))
         audioMenuItem.submenu = audioMenu
 
         // Subtitles Menu
         let subtitlesMenuItem = NSMenuItem()
         mainMenu.addItem(subtitlesMenuItem)
         let subtitlesMenu = NSMenu(title: "Subtitles")
-        subtitlesMenu.addItem(makeMenuItem(title: "Cycle Subtitle Track", action: #selector(cycleSubtitleTrackMenuAction(_:)), key: "s"))
+        subtitlesMenu.addItem(makeMenuItem(title: "Next Subtitle Track", action: #selector(cycleSubtitleTrackMenuAction(_:)), key: "s"))
         subtitlesMenu.addItem(makeSubmenuItem(title: "Subtitle Track", assignTo: &subtitleTrackMenu))
-        subtitlesMenu.addItem(makeMenuItem(title: "Load Subtitle File…", action: #selector(openSubtitleMenuAction(_:))))
-        subtitlesMenu.addItem(makeMenuItem(title: "Load Secondary Subtitle File…", action: #selector(openSecondarySubtitleMenuAction(_:))))
-        subtitlesMenu.addItem(makeMenuItem(title: "Search Subtitles & Chapters…", action: #selector(toggleSubtitleSearchMenuAction(_:)), key: "f", modifiers: [.command]))
-        subtitlesMenu.addItem(makeMenuItem(title: "Generate / Translate AI Subtitles…", action: #selector(openAISubtitleMenuAction(_:))))
+        subtitlesMenu.addItem(makeMenuItem(title: "Add Subtitle File…", action: #selector(openSubtitleMenuAction(_:))))
+        subtitlesMenu.addItem(makeMenuItem(title: "Add Second Subtitle…", action: #selector(openSecondarySubtitleMenuAction(_:))))
+        subtitlesMenu.addItem(makeMenuItem(title: "Search Words & Chapters…", action: #selector(toggleSubtitleSearchMenuAction(_:)), key: "f", modifiers: [.command]))
+        subtitlesMenu.addItem(makeMenuItem(title: "Create or Translate Subtitles…", action: #selector(openAISubtitleMenuAction(_:))))
         subtitlesMenu.addItem(.separator())
-        subtitlesMenu.addItem(makeMenuItem(title: "Subtitle Timing -0.1 s", action: #selector(subtitleDelayEarlierMenuAction(_:)), key: "g"))
-        subtitlesMenu.addItem(makeMenuItem(title: "Subtitle Timing +0.1 s", action: #selector(subtitleDelayLaterMenuAction(_:)), key: "h"))
-        subtitlesMenu.addItem(makeMenuItem(title: "Reset Subtitle Timing (0.0 s)", action: #selector(resetSubtitleDelayMenuAction(_:))))
+        subtitlesMenu.addItem(makeMenuItem(title: "Subtitles Earlier (-0.1s)", action: #selector(subtitleDelayEarlierMenuAction(_:)), key: "g"))
+        subtitlesMenu.addItem(makeMenuItem(title: "Subtitles Later (+0.1s)", action: #selector(subtitleDelayLaterMenuAction(_:)), key: "h"))
+        subtitlesMenu.addItem(makeMenuItem(title: "Reset Subtitle Sync", action: #selector(resetSubtitleDelayMenuAction(_:))))
         subtitlesMenu.addItem(.separator())
-        subtitlesMenu.addItem(makeSubmenuItem(title: "Subtitle Font", assignTo: &subtitleFontMenu))
-        subtitlesMenu.addItem(makeSubmenuItem(title: "Subtitle Backdrop", assignTo: &subtitleBackdropMenu))
-        subtitlesMenu.addItem(makeSubmenuItem(title: "Subtitle Size", assignTo: &subtitleSizeMenu))
+        subtitlesMenu.addItem(makeSubmenuItem(title: "Font", assignTo: &subtitleFontMenu))
+        subtitlesMenu.addItem(makeSubmenuItem(title: "Background", assignTo: &subtitleBackdropMenu))
+        subtitlesMenu.addItem(makeSubmenuItem(title: "Text Size", assignTo: &subtitleSizeMenu))
         subtitlesMenuItem.submenu = subtitlesMenu
 
         // Window Menu
@@ -555,9 +555,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         case #selector(togglePlayPauseMenuAction(_:)):
             menuItem.title = (windowController?.session.state == .playing) ? "Pause" : "Play"
             return hasMedia
+        case #selector(toggleFullscreenMenuAction(_:)):
+            menuItem.title = (windowController?.hudModel.isFullscreen ?? false) ? "Exit Fullscreen" : "Enter Fullscreen"
+            return true
         case #selector(toggleMuteMenuAction(_:)):
             menuItem.title = (windowController?.session.isMuted ?? false) ? "Unmute" : "Mute"
             return hasMedia
+        case #selector(toggleABLoopMenuAction(_:)):
+            if let s = windowController?.session {
+                if s.loopStart == nil {
+                    menuItem.title = "Mark Loop Start"
+                } else if s.loopEnd == nil {
+                    menuItem.title = "Mark Loop End"
+                } else {
+                    menuItem.title = "Turn Off Loop"
+                }
+            }
+            return hasMedia
+        case #selector(clearABLoopMenuAction(_:)):
+            return hasMedia && (windowController?.session.loopStart != nil)
         case #selector(toggleSpatialAudioMenuAction(_:)):
             menuItem.state = (windowController?.session.audioMixerState.channelMode == .spatialMultichannel) ? .on : .off
             return hasMedia
@@ -567,6 +583,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         case #selector(toggleWaveformMenuAction(_:)):
             menuItem.state = (windowController?.hudModel.showWaveform ?? true) ? .on : .off
             return true
+        case #selector(togglePlaylistMenuAction(_:)):
+            menuItem.state = (windowController?.hudModel.isPlaylistVisible ?? false) ? .on : .off
+            return hasMedia
         case #selector(toggleStatsMenuAction(_:)):
             menuItem.state = (windowController?.hudModel.showStatsOverlay ?? false) ? .on : .off
             return hasMedia
@@ -588,11 +607,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
              #selector(increaseSpeedMenuAction(_:)),
              #selector(decreaseSpeedMenuAction(_:)),
              #selector(resetSpeedMenuAction(_:)),
-             #selector(toggleABLoopMenuAction(_:)),
-             #selector(clearABLoopMenuAction(_:)),
              #selector(captureScreenshotMenuAction(_:)),
              #selector(exportSelectionMenuAction(_:)),
-             #selector(togglePlaylistMenuAction(_:)),
              #selector(cycleAspectRatioMenuAction(_:)),
              #selector(selectAspectRatioMenuAction(_:)),
              #selector(selectScalingModeMenuAction(_:)),
@@ -627,7 +643,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
 
         if menu === aspectRatioMenu {
             menu.removeAllItems()
-            menu.addItem(makeMenuItem(title: "Cycle Aspect Ratio", action: #selector(cycleAspectRatioMenuAction(_:)), key: "r"))
+            menu.addItem(makeMenuItem(title: "Next Screen Fit", action: #selector(cycleAspectRatioMenuAction(_:)), key: "r"))
             menu.addItem(.separator())
             let active = session?.aspectRatioMode ?? .original
             for mode in VideoAspectRatioMode.allCases {
@@ -729,7 +745,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         if menu === subtitleSizeMenu {
             menu.removeAllItems()
             let current = session?.subtitleScale ?? 1.0
-            for (scale, title) in [(Float(0.85), "Small"), (Float(1.0), "Default"), (Float(1.25), "Large")] {
+            for (scale, title) in [(Float(0.85), "Small"), (Float(1.0), "Medium"), (Float(1.25), "Large")] {
                 let item = makeMenuItem(title: title, action: #selector(selectSubtitleSizeMenuAction(_:)), representedObject: scale)
                 item.state = abs(current - scale) < 0.05 ? .on : .off
                 menu.addItem(item)
@@ -742,7 +758,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
 
         let entries = windowController?.recentHistoryEntries ?? []
         if entries.isEmpty {
-            let emptyItem = NSMenuItem(title: "No Recent Media", action: nil, keyEquivalent: "")
+            let emptyItem = NSMenuItem(title: "No Recent Files", action: nil, keyEquivalent: "")
             emptyItem.isEnabled = false
             menu.addItem(emptyItem)
             return
@@ -765,6 +781,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         }
 
         menu.addItem(.separator())
-        menu.addItem(makeMenuItem(title: "Clear Menu", action: #selector(clearRecentMenuAction(_:))))
+        menu.addItem(makeMenuItem(title: "Clear Recent", action: #selector(clearRecentMenuAction(_:))))
     }
 }

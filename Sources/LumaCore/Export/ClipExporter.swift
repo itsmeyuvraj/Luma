@@ -18,11 +18,11 @@ public enum ClipExportPreset: String, CaseIterable, Identifiable, Sendable {
 
     public var displayName: String {
         switch self {
-        case .losslessMP4: return "Lossless Stream Copy (.mp4)"
-        case .losslessMKV: return "Lossless Stream Copy (.mkv)"
-        case .animatedGIF: return "Animated GIF (Metal Tone-Mapped)"
-        case .sdrH264MP4: return "HDR -> SDR Shareable (.mp4 H.264)"
-        case .sdrHEVCMP4: return "HDR -> SDR Compact (.mp4 HEVC)"
+        case .losslessMP4: return "Fast Original Quality (.mp4)"
+        case .losslessMKV: return "Fast Original Quality (.mkv)"
+        case .animatedGIF: return "Animated GIF"
+        case .sdrH264MP4: return "Share Anywhere (.mp4)"
+        case .sdrHEVCMP4: return "Smaller File (.mp4)"
         }
     }
 
@@ -95,9 +95,9 @@ public enum ClipExportError: Error, LocalizedError {
 
     public var errorDescription: String? {
         switch self {
-        case .invalidRange: return "Invalid export start/end range."
-        case .openFailed(let m): return "Failed to open source media: \(m)"
-        case .exportFailed(let m): return "Clip export failed: \(m)"
+        case .invalidRange: return "Please choose an end time after the start time."
+        case .openFailed(let m): return "Couldn't open the video file: \(m)"
+        case .exportFailed(let m): return "Couldn't save the clip: \(m)"
         case .cancelled: return "Clip export was cancelled."
         }
     }

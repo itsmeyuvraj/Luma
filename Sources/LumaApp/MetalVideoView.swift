@@ -245,7 +245,7 @@ public final class MetalPlayerNSView: NSView, CAMetalDisplayLinkDelegate {
 
         let content = SubtitleWordLookupPopoverView(
             word: word,
-            definition: rawDefinition ?? "No local macOS Dictionary entry found for \"\(word)\"."
+            definition: rawDefinition ?? "No dictionary entry found for \"\(word)\"."
         )
         let popover = NSPopover()
         popover.behavior = .transient

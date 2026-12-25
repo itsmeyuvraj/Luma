@@ -12,9 +12,9 @@ public enum SubtitleAIError: Error, LocalizedError {
     public var errorDescription: String? {
         switch self {
         case .requiresNewerMacOS(let msg): return msg
-        case .unsupportedSpeechLocale(let id): return "On-device speech recognition is not supported for \(id)."
+        case .unsupportedSpeechLocale(let id): return "Subtitles from speech aren't supported for \(id) on this Mac."
         case .translationUnavailable(let msg): return msg
-        case .emptyTranscription: return "No spoken dialogue was detected in the audio track."
+        case .emptyTranscription: return "No speech was heard in this video."
         }
     }
 }
@@ -98,7 +98,7 @@ public enum SubtitleAIService {
             let runner = Task.detached(priority: .userInitiated) {
                 guard #available(macOS 26.0, *) else {
                     continuation.finish(throwing: SubtitleAIError.requiresNewerMacOS(
-                        "Real-time SpeechAnalyzer transcription requires macOS 26.0 or newer."
+                        "Live subtitle creation requires macOS 26.0 or newer."
                     ))
                     return
                 }
@@ -184,7 +184,7 @@ public enum SubtitleAIService {
         onPartialCues: (@Sendable ([SubtitleCue]) -> Void)? = nil
     ) async throws -> [SubtitleCue] {
         guard #available(macOS 26.0, *) else {
-            throw SubtitleAIError.requiresNewerMacOS("On-device SpeechAnalyzer transcription requires macOS 26.0 or newer.")
+            throw SubtitleAIError.requiresNewerMacOS("Creating subtitles from audio requires macOS 26.0 or newer.")
         }
 
         let requested = Locale(identifier: localeIdentifier)
@@ -245,7 +245,7 @@ public enum SubtitleAIService {
     ) async throws -> [SubtitleCue] {
         guard !cues.isEmpty else { return [] }
         guard #available(macOS 15.0, *) else {
-            throw SubtitleAIError.requiresNewerMacOS("On-device Translation requires macOS 15.0 or newer.")
+            throw SubtitleAIError.requiresNewerMacOS("Subtitle translation requires macOS 15.0 or newer.")
         }
 
         let session: TranslationSession
@@ -257,12 +257,12 @@ public enum SubtitleAIService {
             let status = await LanguageAvailability().status(from: sourceLang, to: targetLang)
             guard status == .installed else {
                 throw SubtitleAIError.translationUnavailable(
-                    "Offline language pack for \(sourceIdentifier) → \(targetIdentifier) needs download via System Translation prompt."
+                    "Please download the offline translation language for \(sourceIdentifier) to \(targetIdentifier) when macOS asks."
                 )
             }
             session = TranslationSession(installedSource: sourceLang, target: targetLang)
         } else {
-            throw SubtitleAIError.translationUnavailable("Direct translation session requires macOS 26.0+ or SwiftUI translationTask.")
+            throw SubtitleAIError.translationUnavailable("Subtitle translation isn't available directly on this macOS version.")
         }
 
         var translated: [SubtitleCue] = []

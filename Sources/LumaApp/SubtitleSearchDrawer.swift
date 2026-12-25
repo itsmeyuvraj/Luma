@@ -27,7 +27,7 @@ struct SubtitleSearchDrawer: View {
                     .font(.system(size: 13, weight: .semibold))
                     .foregroundStyle(.white.opacity(0.75))
 
-                TextField("Search dialogue or chapters…", text: $query)
+                TextField("Search spoken words or chapters…", text: $query)
                     .textFieldStyle(.plain)
                     .font(.system(size: 13.5))
                     .foregroundStyle(.white)
@@ -46,7 +46,7 @@ struct SubtitleSearchDrawer: View {
                     .buttonStyle(.plain)
                 }
 
-                Button("Esc", action: onClose)
+                Button("Close", action: onClose)
                     .buttonStyle(MetalActionButtonStyle(prominent: false))
                     .controlSize(.small)
             }
@@ -58,11 +58,11 @@ struct SubtitleSearchDrawer: View {
                 HStack(spacing: 10) {
                     Image(systemName: "sparkles")
                         .foregroundStyle(.orange)
-                    Text("No text subtitle track loaded.")
+                    Text("No searchable subtitles found.")
                         .font(.system(size: 11.5))
                         .foregroundStyle(.white.opacity(0.75))
                     Spacer()
-                    Button("Transcribe Audio with Apple AI") {
+                    Button("Create Subtitles from Audio") {
                         onClose()
                         onStartAITranscribe()
                     }

@@ -73,7 +73,7 @@ struct FloatingHUDView: View {
                 } else if case .failed(let message) = session.state {
                     errorOverlayView(message: message)
                 } else if session.state == .loading {
-                    ProgressView("Opening media…")
+                    ProgressView("Opening file…")
                         .padding(.horizontal, 24)
                         .padding(.vertical, 18)
                         .foregroundStyle(.white)
@@ -637,7 +637,7 @@ private struct BottomControlHUDView: View {
                             .font(.system(size: 12.5))
                     }
                     .buttonStyle(MetalIconButtonStyle(size: 29, isActive: studioActive))
-                    .help("Video & Audio FX Studio (Aspect Ratio, Upscaling, EQ)")
+                    .help("Picture & Sound Settings")
                     .popover(isPresented: $showStudioPopover, arrowEdge: .top) {
                         CinemaStudioPopover(
                             session: session,
@@ -655,7 +655,7 @@ private struct BottomControlHUDView: View {
                             .font(.system(size: 12.5, weight: .medium))
                     }
                     .buttonStyle(MetalIconButtonStyle(size: 29, isActive: hudModel.isPlaylistVisible))
-                    .help("Playlist (P)")
+                    .help("Show / Hide Playlist (P)")
 
                     Menu {
                         Button {
@@ -663,14 +663,14 @@ private struct BottomControlHUDView: View {
                             session.ensureSearchIndexReady()
                             hudModel.showSubtitleSearch.toggle()
                         } label: {
-                            Label("Search Subtitles & Chapters (⌘F)", systemImage: "magnifyingglass")
+                            Label("Search Words & Chapters (⌘F)", systemImage: "magnifyingglass")
                         }
 
                         Button {
                             onUserInteraction()
                             hudModel.showExportSheet = true
                         } label: {
-                            Label("Export A-B Clip / GIF… (⇧⌘E)", systemImage: "square.and.arrow.up")
+                            Label("Export Clip or GIF… (⇧⌘E)", systemImage: "square.and.arrow.up")
                         }
 
                         Button {
@@ -680,7 +680,7 @@ private struct BottomControlHUDView: View {
                             }
                         } label: {
                             Label(
-                                session.watchParty.role == .idle ? "LAN Watch Together… (⌘⇧W)" : "LAN Watch Together (Active)",
+                                session.watchParty.role == .idle ? "Watch Together… (⌘⇧W)" : "Watch Together (Active)",
                                 systemImage: "antenna.radiowaves.left.and.right"
                             )
                         }
@@ -694,16 +694,16 @@ private struct BottomControlHUDView: View {
 
                         Divider()
 
-                        Menu("A-B Loop & Frame Step") {
-                            Button(session.loopStart == nil ? "Mark Loop A (L)" : (session.loopEnd == nil ? "Mark Loop B (L)" : "Clear Loop (L)")) {
+                        Menu("Loop & Frame Step") {
+                            Button(session.loopStart == nil ? "Mark Loop Start (L)" : (session.loopEnd == nil ? "Mark Loop End (L)" : "Turn Off Loop (L)")) {
                                 session.toggleABLoop()
                             }
                             if session.loopStart != nil {
-                                Button("Clear A-B Loop") { session.clearABLoop() }
+                                Button("Turn Off Loop") { session.clearABLoop() }
                             }
                             Divider()
-                            Button("Step Forward (.)") { session.stepForwardFrame() }
-                            Button("Step Backward (,)") { session.stepBackwardFrame() }
+                            Button("Next Frame (.)") { session.stepForwardFrame() }
+                            Button("Previous Frame (,)") { session.stepBackwardFrame() }
                         }
 
                         Divider()
@@ -713,9 +713,9 @@ private struct BottomControlHUDView: View {
                             hudModel.showStatsOverlay.toggle()
                         } label: {
                             if hudModel.showStatsOverlay {
-                                Label("Pipeline Stats (I)", systemImage: "checkmark")
+                                Label("Video & Sound Info (I)", systemImage: "checkmark")
                             } else {
-                                Text("Pipeline Stats (I)")
+                                Text("Video & Sound Info (I)")
                             }
                         }
 
@@ -725,9 +725,9 @@ private struct BottomControlHUDView: View {
                             session.requestImmediateRedraw()
                         } label: {
                             if hudModel.showColorScopes {
-                                Label("Real-Time GPU Color Scopes (⌥I)", systemImage: "checkmark")
+                                Label("Color & Brightness Graphs (⌥I)", systemImage: "checkmark")
                             } else {
-                                Text("Real-Time GPU Color Scopes (⌥I)")
+                                Text("Color & Brightness Graphs (⌥I)")
                             }
                         }
                     } label: {
@@ -739,7 +739,7 @@ private struct BottomControlHUDView: View {
                     .menuStyle(.borderlessButton)
                     .menuIndicator(.hidden)
                     .fixedSize()
-                    .help("More Tools (Search, Clip Export, Watch Together, Stats)")
+                    .help("More Options (Search, Save Clip, Watch Together)")
                     .popover(isPresented: $hudModel.showWatchPartyPopover, arrowEdge: .top) {
                         WatchPartyPopover(session: session, hudModel: hudModel, onUserInteraction: onUserInteraction)
                     }
@@ -942,10 +942,10 @@ private struct TracksMenuView: View {
                         }
                     }
 
-                    Menu("Audio Delay (\(String(format: "%+.0fms", session.audioDelay * 1000)))") {
-                        Button("-50ms (B)") { session.adjustAudioDelay(-0.05) }
-                        Button("+50ms (N)") { session.adjustAudioDelay(0.05) }
-                        Button("Reset (0ms)") { session.resetAudioDelay() }
+                    Menu("Sound Sync (\(String(format: "%+.0f ms", session.audioDelay * 1000)))") {
+                        Button("Earlier -50 ms (B)") { session.adjustAudioDelay(-0.05) }
+                        Button("Later +50 ms (N)") { session.adjustAudioDelay(0.05) }
+                        Button("Reset (0 ms)") { session.resetAudioDelay() }
                     }
                 }
             }
@@ -956,7 +956,7 @@ private struct TracksMenuView: View {
                     session.ensureSearchIndexReady()
                     hudModel.showSubtitleSearch = true
                 } label: {
-                    Label("Search Subtitles & Chapters… (⌘F)", systemImage: "magnifyingglass")
+                    Label("Search Words & Chapters… (⌘F)", systemImage: "magnifyingglass")
                 }
 
                 Divider()
@@ -988,7 +988,7 @@ private struct TracksMenuView: View {
                 }
 
                 if !session.externalSubtitleTracks.isEmpty {
-                    Section("Local Subtitle Files") {
+                    Section("Saved Subtitle Files") {
                         ForEach(session.externalSubtitleTracks) { extTrack in
                             Button {
                                 onUserInteraction()
@@ -1013,7 +1013,7 @@ private struct TracksMenuView: View {
                     onUserInteraction()
                     onStartAISubtitles()
                 } label: {
-                    Label("Generate AI Subtitles (On-Device)…", systemImage: "sparkles")
+                    Label("Create Subtitles from Audio…", systemImage: "sparkles")
                 }
 
                 if session.hasTranslatableTextSubtitles {
@@ -1021,13 +1021,13 @@ private struct TracksMenuView: View {
                         onUserInteraction()
                         onStartAITranslate()
                     } label: {
-                        Label("Translate Current Subtitles…", systemImage: "translate")
+                        Label("Translate Subtitles…", systemImage: "translate")
                     }
                 }
 
-                Button("Load Subtitle File…", action: onOpenExternalSubtitle)
+                Button("Add Subtitle File…", action: onOpenExternalSubtitle)
 
-                Menu("Secondary Subtitle (Bilingual)") {
+                Menu("Second Subtitle (Two Languages)") {
                     Button {
                         onUserInteraction()
                         session.selectSecondarySubtitleTrack(id: -1)
@@ -1042,7 +1042,7 @@ private struct TracksMenuView: View {
                     }
 
                     if let subTracks = session.metadata?.subtitleTracks, !subTracks.isEmpty {
-                        Section("Embedded") {
+                        Section("Included") {
                             ForEach(subTracks) { track in
                                 Button {
                                     onUserInteraction()
@@ -1059,7 +1059,7 @@ private struct TracksMenuView: View {
                     }
 
                     if !session.externalSubtitleTracks.isEmpty {
-                        Section("Local Subtitle Files") {
+                        Section("Saved Subtitle Files") {
                             ForEach(session.externalSubtitleTracks) { extTrack in
                                 Button {
                                     onUserInteraction()
@@ -1081,10 +1081,10 @@ private struct TracksMenuView: View {
                     }
 
                     Divider()
-                    Button("Load Secondary File…", action: onOpenSecondaryExternalSubtitle)
+                    Button("Add Second File…", action: onOpenSecondaryExternalSubtitle)
                 }
 
-                Menu("Subtitle Font") {
+                Menu("Font") {
                     ForEach(SubtitleFontStyle.allCases) { style in
                         Button {
                             onUserInteraction()
@@ -1099,7 +1099,7 @@ private struct TracksMenuView: View {
                     }
                 }
 
-                Menu("Subtitle Backdrop") {
+                Menu("Background") {
                     ForEach(SubtitleBackgroundStyle.allCases) { bg in
                         Button {
                             onUserInteraction()
@@ -1114,8 +1114,8 @@ private struct TracksMenuView: View {
                     }
                 }
 
-                Menu("Subtitle Size") {
-                    ForEach([(0.85, "Small"), (1.0, "Default"), (1.25, "Large")], id: \.0) { scale, label in
+                Menu("Text Size") {
+                    ForEach([(0.85, "Small"), (1.0, "Medium"), (1.25, "Large")], id: \.0) { scale, label in
                         Button {
                             onUserInteraction()
                             session.setSubtitleScale(Float(scale))
@@ -1129,7 +1129,7 @@ private struct TracksMenuView: View {
                     }
                 }
 
-                Menu("Subtitle Timing (\(String(format: "%+.1fs", session.subtitleDelay)))") {
+                Menu("Subtitle Sync (\(String(format: "%+.1fs", session.subtitleDelay)))") {
                     Button("-0.2s (Earlier)") { session.adjustSubtitleDelay(-0.2) }
                     Button("+0.2s (Later)") { session.adjustSubtitleDelay(0.2) }
                     Button("Reset (0.0s)") { session.resetSubtitleDelay() }
@@ -1142,9 +1142,9 @@ private struct TracksMenuView: View {
                     hudModel.pauseOnWordLookup.toggle()
                 } label: {
                     if hudModel.pauseOnWordLookup {
-                        Label("Auto-Pause on Word Lookup", systemImage: "checkmark")
+                        Label("Pause When Looking Up a Word", systemImage: "checkmark")
                     } else {
-                        Text("Auto-Pause on Word Lookup")
+                        Text("Pause When Looking Up a Word")
                     }
                 }
             }
@@ -1612,23 +1612,23 @@ struct StatsOverlayView: View {
         let scalingMode = session.scalingMode
         let aspectRatioMode = session.aspectRatioMode
         VStack(alignment: .leading, spacing: 6) {
-            Text("APPLE SILICON PIPELINE")
+            Text("VIDEO & SOUND INFO")
                 .font(.system(size: 10, weight: .bold, design: .monospaced))
                 .foregroundStyle(.white.opacity(0.7))
 
             EtchedMetalDivider()
                 .padding(.bottom, 2)
 
-            statRow("Decoder", stats.isHardwareDecode ? "VideoToolbox (Zero-Copy)" : "Software NEON")
-            statRow("Video", "\(stats.videoCodec) • \(stats.width)x\(stats.height) • \(stats.bitDepth)-bit")
-            statRow("Aspect", aspectRatioMode.shortName)
-            statRow("Scaling", scalingMode.shortName)
+            statRow("Hardware", stats.isHardwareDecode ? "Active" : "Standard")
+            statRow("Video", "\(stats.width)×\(stats.height) • \(stats.videoCodec.uppercased())")
+            statRow("Screen Fit", aspectRatioMode.shortName)
+            statRow("Sharpness", scalingMode.shortName)
             statRow("Color", stats.colorDescription)
-            statRow("EDR Headroom", String(format: "%.2fx (%@)", stats.edrHeadroom, stats.isHDR ? "BT.2390" : "SDR"))
-            statRow("FPS", String(format: "%.1f / %.1f src", stats.renderedFPS, stats.sourceFPS))
-            statRow("Dropped", "\(stats.droppedFrames)")
-            statRow("Audio", stats.audioCodec)
-            statRow("A/V Sync", String(format: "%+.1f ms", stats.avSyncOffsetMs))
+            statRow("Brightness", stats.isHDR ? String(format: "%.1fx HDR Boost", stats.edrHeadroom) : "Standard")
+            statRow("Frame Rate", String(format: "%.1f fps", stats.renderedFPS))
+            statRow("Skipped", "\(stats.droppedFrames) frames")
+            statRow("Sound", stats.audioCodec.uppercased())
+            statRow("Sound Sync", String(format: "%+.0f ms", stats.avSyncOffsetMs))
         }
         .padding(14)
         .brushedMetalSurface(.panel, cornerRadius: 14, translucent: true)
@@ -1816,8 +1816,8 @@ private struct AvailableTranslationRunner: ViewModifier {
                         startSeconds: req.startSeconds
                     )
                     let localizedTarget = Locale.current.localizedString(forIdentifier: req.targetLanguage) ?? req.targetLanguage
-                    let label = req.bilingualMode ? "Bilingual (\(localizedTarget))" : "Live AI (\(localizedTarget))"
-                    session.setAIProgress(SubtitleAIProgress(stage: "Live AI Translation (\(localizedTarget))", fraction: nil))
+                    let label = req.bilingualMode ? "Two Languages (\(localizedTarget))" : "Live Subtitles (\(localizedTarget))"
+                    session.setAIProgress(SubtitleAIProgress(stage: "Translating live (\(localizedTarget))…", fraction: nil))
 
                     var finalizedSource: [SubtitleCue] = []
                     var finalizedTranslated: [SubtitleCue] = []
@@ -1979,7 +1979,7 @@ private struct AISubtitleGeneratorCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             HStack {
-                Label("On-Device AI Subtitles", systemImage: "sparkles")
+                Label("Create or Translate Subtitles", systemImage: "sparkles")
                     .font(.system(size: 14, weight: .semibold))
                     .foregroundStyle(.white)
                 Spacer()
@@ -1990,14 +1990,14 @@ private struct AISubtitleGeneratorCard: View {
                 .buttonStyle(.plain)
             }
 
-            Text("Runs locally on Apple Silicon Neural Engine — no internet upload.")
+            Text("Works privately on your Mac — nothing is sent online.")
                 .font(.system(size: 11.5))
                 .foregroundStyle(.white.opacity(0.68))
 
             if session.hasTranslatableTextSubtitles {
                 Picker("Mode", selection: $translateOnly) {
-                    Text("Transcribe Audio").tag(false)
-                    Text("Translate Existing Subtitles").tag(true)
+                    Text("Create from Audio").tag(false)
+                    Text("Translate Existing").tag(true)
                 }
                 .pickerStyle(.segmented)
             }
@@ -2005,14 +2005,14 @@ private struct AISubtitleGeneratorCard: View {
             if isLoadingLocales {
                 HStack(spacing: 8) {
                     ProgressView().controlSize(.small)
-                    Text("Loading Apple Silicon language packs…")
+                    Text("Loading available languages…")
                         .font(.system(size: 12))
                         .foregroundStyle(.white.opacity(0.75))
                 }
             } else {
                 VStack(alignment: .leading, spacing: 10) {
                     HStack {
-                        Text(translateOnly ? "Source Language" : "Spoken Audio")
+                        Text(translateOnly ? "Original Language" : "Spoken Language")
                             .font(.system(size: 12))
                             .foregroundStyle(.white.opacity(0.8))
                             .frame(width: 115, alignment: .leading)
@@ -2035,13 +2035,13 @@ private struct AISubtitleGeneratorCard: View {
                     }
 
                     HStack {
-                        Text("Subtitle Output")
+                        Text("Subtitle Language")
                             .font(.system(size: 12))
                             .foregroundStyle(.white.opacity(0.8))
                             .frame(width: 115, alignment: .leading)
                         Picker("", selection: $selectedTargetLang) {
                             if !translateOnly {
-                                Text("Original Spoken Language").tag("")
+                                Text("Same as Video").tag("")
                             }
                             ForEach(translationTargets) { lang in
                                 Text(lang.isInstalled ? "\(lang.displayName) ✓" : lang.displayName)
@@ -2052,12 +2052,12 @@ private struct AISubtitleGeneratorCard: View {
                     }
 
                     if translateOnly || !selectedTargetLang.isEmpty {
-                        Toggle("Keep Original + Add Secondary (Bilingual)", isOn: $bilingualMode)
+                        Toggle("Show Both Languages Together", isOn: $bilingualMode)
                             .font(.system(size: 12))
                             .foregroundStyle(.white.opacity(0.85))
                     }
 
-                    Toggle("Save .srt file beside video", isOn: $saveSRTFile)
+                    Toggle("Save subtitle file next to video", isOn: $saveSRTFile)
                         .font(.system(size: 12))
                         .foregroundStyle(.white.opacity(0.85))
                 }
@@ -2067,7 +2067,7 @@ private struct AISubtitleGeneratorCard: View {
                 Spacer()
                 Button("Cancel", action: onCancel)
                     .buttonStyle(MetalActionButtonStyle(prominent: false))
-                Button(translateOnly ? "Translate" : "Generate Subtitles") {
+                Button(translateOnly ? "Translate" : "Create Subtitles") {
                     let target = selectedTargetLang.isEmpty ? nil : selectedTargetLang
                     let src = translateOnly ? selectedTranslationSource : selectedSpeechLocale
                     onStart(src, target, translateOnly, bilingualMode && target != nil, saveSRTFile)
@@ -2175,12 +2175,12 @@ private struct IdleLandingView: View {
                 .font(.system(size: 28, weight: .semibold, design: .rounded))
                 .foregroundStyle(.white)
 
-            Text("Drop any video, MKV, HDR10, AV1, or subtitle file here")
+            Text("Drop any video, music, or subtitle file here")
                 .font(.system(size: 13))
                 .foregroundStyle(.white.opacity(0.65))
 
             Button(action: onOpenFile) {
-                Label("Open Media File…", systemImage: "folder")
+                Label("Open File…", systemImage: "folder")
             }
             .buttonStyle(MetalActionButtonStyle(prominent: true))
 
@@ -2206,7 +2206,7 @@ private struct IdleLandingView: View {
                     Text("Luma")
                         .font(.system(size: 20, weight: .semibold, design: .rounded))
                         .foregroundStyle(.white)
-                    Text("Drop any video, MKV, HDR10, AV1, or subtitle file here")
+                    Text("Drop any video, music, or subtitle file here")
                         .font(.system(size: 12))
                         .foregroundStyle(.white.opacity(0.62))
                         .lineLimit(1)
@@ -2215,7 +2215,7 @@ private struct IdleLandingView: View {
                 Spacer(minLength: 12)
 
                 Button(action: onOpenFile) {
-                    Label("Open Media File…", systemImage: "folder")
+                    Label("Open File…", systemImage: "folder")
                 }
                 .buttonStyle(MetalActionButtonStyle(prominent: true))
             }
@@ -2274,11 +2274,11 @@ private struct IdleLandingView: View {
     private var shortcutFooter: some View {
         ViewThatFits(in: .horizontal) {
             HStack(spacing: 14) {
-                shortcutChip(key: "Space", label: "Play/Pause")
-                shortcutChip(key: ", / .", label: "Frame Step")
-                shortcutChip(key: "L", label: "A-B Loop")
-                shortcutChip(key: "R", label: "Aspect")
-                shortcutChip(key: "I", label: "Stats")
+                shortcutChip(key: "Space", label: "Play / Pause")
+                shortcutChip(key: ", / .", label: "Step Frame")
+                shortcutChip(key: "L", label: "Loop Section")
+                shortcutChip(key: "R", label: "Screen Fit")
+                shortcutChip(key: "I", label: "Info")
                 Button(action: onShowShortcuts) {
                     shortcutChip(key: "⌘/", label: "All Shortcuts")
                 }
@@ -2286,8 +2286,8 @@ private struct IdleLandingView: View {
                 .help("View All Keyboard Shortcuts (⌘/)")
             }
             HStack(spacing: 12) {
-                shortcutChip(key: "Space", label: "Play/Pause")
-                shortcutChip(key: "R", label: "Aspect")
+                shortcutChip(key: "Space", label: "Play / Pause")
+                shortcutChip(key: "R", label: "Screen Fit")
                 Button(action: onShowShortcuts) {
                     shortcutChip(key: "⌘/", label: "Shortcuts")
                 }

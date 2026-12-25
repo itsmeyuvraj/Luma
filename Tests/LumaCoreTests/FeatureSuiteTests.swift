@@ -783,7 +783,7 @@ final class FeatureSuiteTests: XCTestCase {
         guest.joinRoom(room, pin: "0000")
         RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.15))
         XCTAssertEqual(guest.role, .idle)
-        XCTAssertEqual(guest.statusMessage, "Incorrect room PIN.")
+        XCTAssertEqual(guest.statusMessage, "Wrong room passcode.")
 
         // Valid PIN accepted & receives host state
         guest.joinRoom(room, pin: "4242")
@@ -807,7 +807,7 @@ final class FeatureSuiteTests: XCTestCase {
         let observer = WatchPartyService(peerName: "ObserverMac", transport: hub.makeTransport(name: "Observer"))
         observer.startDiscovery()
         RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05))
-        XCTAssertEqual(observer.statusMessage, "Scanning LAN for Luma rooms…")
+        XCTAssertEqual(observer.statusMessage, "Looking for nearby Watch Together rooms…")
         observer.stopDiscoveryIfIdle()
         RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05))
         XCTAssertTrue(observer.statusMessage.isEmpty)

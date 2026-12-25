@@ -174,7 +174,7 @@ extension MediaSession {
             )
         }
         let localizedName = Locale.current.localizedString(forIdentifier: languageCode) ?? languageCode
-        let labelText = "Bilingual (\(localizedName))"
+        let labelText = "Two Languages (\(localizedName))"
         let nowPTS = clock.currentMediaTime()
         let activeSec = subtitleEngine.activeSecondaryCue(at: nowPTS, delay: subtitleDelay)
         if let frame = getLastPresentedFrame() {

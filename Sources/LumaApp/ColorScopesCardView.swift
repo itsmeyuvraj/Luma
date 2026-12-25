@@ -10,7 +10,7 @@ struct ColorScopesCardView: View {
 
         VStack(alignment: .leading, spacing: 8) {
             HStack {
-                Text("REAL-TIME SCOPES (0–1000+ NITS)")
+                Text("COLOR & BRIGHTNESS")
                     .font(.system(size: 9.5, weight: .bold, design: .monospaced))
                     .foregroundStyle(.white.opacity(0.75))
                 Spacer()
@@ -32,7 +32,7 @@ struct ColorScopesCardView: View {
             HStack(spacing: 10) {
                 // Luma Waveform
                 VStack(alignment: .leading, spacing: 3) {
-                    Text("LUMA WAVEFORM")
+                    Text("BRIGHTNESS LEVELS")
                         .font(.system(size: 8.5, design: .monospaced))
                         .foregroundStyle(.white.opacity(0.55))
                     Canvas { ctx, size in
@@ -54,7 +54,7 @@ struct ColorScopesCardView: View {
 
                 // RGB Parade
                 VStack(alignment: .leading, spacing: 3) {
-                    Text("RGB PARADE")
+                    Text("COLOR BALANCE")
                         .font(.system(size: 8.5, design: .monospaced))
                         .foregroundStyle(.white.opacity(0.55))
                     Canvas { ctx, size in
@@ -70,7 +70,7 @@ struct ColorScopesCardView: View {
 
             if bitrateHistory.count >= 2 {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("VIDEO BITRATE TRACE")
+                    Text("VIDEO DATA RATE")
                         .font(.system(size: 8.5, design: .monospaced))
                         .foregroundStyle(.white.opacity(0.55))
                     Canvas { ctx, size in

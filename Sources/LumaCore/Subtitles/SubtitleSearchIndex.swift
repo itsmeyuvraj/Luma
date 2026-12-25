@@ -66,7 +66,7 @@ public enum SubtitleSearchIndex {
                 scored.append((s, SubtitleSearchResult(
                     id: "p-\(idx)-\(cue.id.uuidString)",
                     title: line,
-                    sourceLabel: "Dialogue",
+                    sourceLabel: "Subtitle",
                     timestamp: cue.startTime,
                     isChapter: false
                 )))
@@ -79,7 +79,7 @@ public enum SubtitleSearchIndex {
                 scored.append((s - 10, SubtitleSearchResult(
                     id: "s-\(idx)-\(cue.id.uuidString)",
                     title: line,
-                    sourceLabel: "Secondary",
+                    sourceLabel: "Second Subtitle",
                     timestamp: cue.startTime,
                     isChapter: false
                 )))

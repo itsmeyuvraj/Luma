@@ -23,7 +23,7 @@ struct ExportSelectionSheet: View {
 
         VStack(alignment: .leading, spacing: 14) {
             HStack {
-                Label("Export Selection", systemImage: "scissors")
+                Label("Export Clip or GIF", systemImage: "scissors")
                     .font(.system(size: 14, weight: .semibold))
                     .foregroundStyle(.white)
                 Spacer()
@@ -42,12 +42,12 @@ struct ExportSelectionSheet: View {
             EtchedMetalDivider()
 
             HStack(spacing: 12) {
-                timeAdjustBox(title: "Start (A)", time: customStart) { delta in
+                timeAdjustBox(title: "Start", time: customStart) { delta in
                     let maxStart = max(0, customEnd - 0.5)
                     customStart = max(0, min(maxStart, customStart + delta))
                     session.clearClipExportStatus()
                 }
-                timeAdjustBox(title: "End (B)", time: customEnd) { delta in
+                timeAdjustBox(title: "End", time: customEnd) { delta in
                     let maxDur = session.duration > 0 ? session.duration : max(customStart + 1.0, 15.0)
                     let minEnd = min(maxDur, customStart + 0.5)
                     customEnd = min(maxDur, max(minEnd, customEnd + delta))
@@ -74,16 +74,16 @@ struct ExportSelectionSheet: View {
 
             if preset != .losslessMP4 && preset != .losslessMKV {
                 HStack(spacing: 12) {
-                    Picker("Resolution", selection: $maxHeight) {
+                    Picker("Size", selection: $maxHeight) {
                         Text("480p").tag(480)
                         Text("720p").tag(720)
                         Text("1080p").tag(1080)
-                        Text("Source").tag(0)
+                        Text("Original").tag(0)
                     }
                     .frame(maxWidth: 165)
 
                     if preset == .animatedGIF {
-                        Picker("GIF FPS", selection: $gifFPS) {
+                        Picker("Smoothness", selection: $gifFPS) {
                             Text("12 fps").tag(12)
                             Text("15 fps").tag(15)
                             Text("24 fps").tag(24)
@@ -92,11 +92,11 @@ struct ExportSelectionSheet: View {
                     }
                 }
 
-                Toggle("Burn-in active / bilingual subtitles", isOn: $burnSubtitles)
+                Toggle("Include subtitles in video", isOn: $burnSubtitles)
                     .font(.system(size: 12))
                     .foregroundStyle(.white.opacity(0.85))
             } else {
-                Text("Keyframe-aligned AVPacket copy without re-encoding video.")
+                Text("Saves original quality quickly without re-encoding.")
                     .font(.system(size: 11))
                     .foregroundStyle(.white.opacity(0.62))
             }

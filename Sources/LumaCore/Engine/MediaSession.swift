@@ -974,10 +974,10 @@ public final class MediaSession: @unchecked Sendable {
             startSeconds: resolvedStart
         )
         let localized = Locale.current.localizedString(forIdentifier: speechLocaleID) ?? speechLocaleID
-        let labelText = "Live AI (\(localized))"
+        let labelText = "Live Subtitles (\(localized))"
 
         updateUI {
-            self.aiSubtitleProgress = SubtitleAIProgress(stage: "Live AI Subtitles", fraction: nil)
+            self.aiSubtitleProgress = SubtitleAIProgress(stage: "Creating live subtitles…", fraction: nil)
             self.generatedSubtitleLabel = labelText
         }
 
@@ -1097,7 +1097,7 @@ public final class MediaSession: @unchecked Sendable {
 
         updateUI {
             self.aiSubtitleError = nil
-            self.aiSubtitleProgress = SubtitleAIProgress(stage: "Extracting audio…", fraction: 0.0)
+            self.aiSubtitleProgress = SubtitleAIProgress(stage: "Reading sound track…", fraction: 0.0)
         }
 
         let extracted = try AudioTrackExtractor.extractMono16kAudio(
@@ -1106,14 +1106,14 @@ public final class MediaSession: @unchecked Sendable {
         ) { [weak self] pct in
             guard let strongSelf = self else { return }
             strongSelf.updateUI {
-                strongSelf.aiSubtitleProgress = SubtitleAIProgress(stage: "Extracting audio…", fraction: pct)
+                strongSelf.aiSubtitleProgress = SubtitleAIProgress(stage: "Reading sound track…", fraction: pct)
             }
         }
         defer { try? FileManager.default.removeItem(at: extracted) }
 
         try Task.checkCancellation()
         updateUI {
-            self.aiSubtitleProgress = SubtitleAIProgress(stage: "Transcribing on Apple Silicon…", fraction: nil)
+            self.aiSubtitleProgress = SubtitleAIProgress(stage: "Listening & writing subtitles…", fraction: nil)
         }
 
         return try await SubtitleAIService.transcribeAudioFile(
@@ -1125,7 +1125,8 @@ public final class MediaSession: @unchecked Sendable {
             strongSelf.updateUI {
                 strongSelf.selectedSubtitleTrackID = -1
                 strongSelf.externalSubtitleURL = nil
-                strongSelf.generatedSubtitleLabel = "AI (\(speechLocaleID))"
+                let locName = Locale.current.localizedString(forIdentifier: speechLocaleID) ?? speechLocaleID
+                strongSelf.generatedSubtitleLabel = "Generated (\(locName))"
             }
         }
     }
@@ -1162,7 +1163,7 @@ public final class MediaSession: @unchecked Sendable {
             savedURL = SubtitleAIService.saveSRT(cues: cues, nextTo: mediaURL, languageCode: languageCode)
         }
         let localizedName = Locale.current.localizedString(forIdentifier: languageCode) ?? languageCode
-        let labelText = isTranslation ? "Translated (\(localizedName))" : "AI (\(localizedName))"
+        let labelText = isTranslation ? "Translated (\(localizedName))" : "Generated (\(localizedName))"
         let finalURL = savedURL
         let mediaURL = metadata?.url
         updateUI {
@@ -1213,7 +1214,7 @@ public final class MediaSession: @unchecked Sendable {
 
         updateUI {
             self.aiSubtitleError = nil
-            self.aiSubtitleProgress = SubtitleAIProgress(stage: "Extracting audio…", fraction: 0.0)
+            self.aiSubtitleProgress = SubtitleAIProgress(stage: "Reading sound track…", fraction: 0.0)
         }
 
         let engine = subtitleEngine
@@ -1231,14 +1232,14 @@ public final class MediaSession: @unchecked Sendable {
             ) { [weak self] pct in
                 guard let strongSelf = self else { return }
                 strongSelf.updateUI {
-                    strongSelf.aiSubtitleProgress = SubtitleAIProgress(stage: "Extracting audio…", fraction: pct)
+                    strongSelf.aiSubtitleProgress = SubtitleAIProgress(stage: "Reading sound track…", fraction: pct)
                 }
             }
             tempAudioURL = extracted
             try Task.checkCancellation()
 
             updateUI {
-                self.aiSubtitleProgress = SubtitleAIProgress(stage: "Transcribing on Apple Silicon…", fraction: nil)
+                self.aiSubtitleProgress = SubtitleAIProgress(stage: "Listening & writing subtitles…", fraction: nil)
             }
 
             let transcribedCues = try await SubtitleAIService.transcribeAudioFile(
@@ -1250,7 +1251,8 @@ public final class MediaSession: @unchecked Sendable {
                 strongSelf.updateUI {
                     strongSelf.selectedSubtitleTrackID = -1
                     strongSelf.externalSubtitleURL = nil
-                    strongSelf.generatedSubtitleLabel = "AI (\(speechLocaleID))"
+                    let locName = Locale.current.localizedString(forIdentifier: speechLocaleID) ?? speechLocaleID
+                    strongSelf.generatedSubtitleLabel = "Generated (\(locName))"
                 }
             }
 
@@ -1258,7 +1260,7 @@ public final class MediaSession: @unchecked Sendable {
 
             var finalCues = transcribedCues
             var finalLang = speechLocaleID
-            var labelText = "AI (\(Locale.current.localizedString(forIdentifier: speechLocaleID) ?? speechLocaleID))"
+            var labelText = "Generated (\(Locale.current.localizedString(forIdentifier: speechLocaleID) ?? speechLocaleID))"
 
             if let targetLang = targetLanguageID,
                !targetLang.isEmpty,
@@ -1278,7 +1280,7 @@ public final class MediaSession: @unchecked Sendable {
                     }
                 }
                 finalLang = targetLang
-                labelText = "AI (\(Locale.current.localizedString(forIdentifier: targetLang) ?? targetLang))"
+                labelText = "Generated (\(Locale.current.localizedString(forIdentifier: targetLang) ?? targetLang))"
             }
 
             engine.setGeneratedCues(finalCues)
@@ -1390,7 +1392,7 @@ public final class MediaSession: @unchecked Sendable {
                 let savedURL = saveSRT
                     ? SubtitleAIService.saveBilingualSRT(primary: sourceCues, secondary: translated, nextTo: mediaURL, languageCode: targetLanguageID)
                     : nil
-                let labelText = "Bilingual (+\(targetLocaleName))"
+                let labelText = "Two Languages (+\(targetLocaleName))"
                 updateUI {
                     self.selectedSecondarySubtitleTrackID = -1
                     self.secondaryExternalSubtitleURL = savedURL
@@ -1808,7 +1810,7 @@ public final class MediaSession: @unchecked Sendable {
         frameStateLock.unlock()
 
         let doviBadge = frame?.colorInfo.dovi.flatMap { d -> String? in
-            if d.profile > 0 { return "DoVi P\(d.profile)" }
+            if d.profile > 0 { return "Dolby Vision" }
             if d.hasHDR10Plus { return "HDR10+" }
             return nil
         }
@@ -1823,7 +1825,7 @@ public final class MediaSession: @unchecked Sendable {
             renderedFPS: renderedFPS,
             droppedFrames: droppedFrames,
             bitDepth: frame?.bitDepth ?? 8,
-            colorDescription: frame?.colorInfo.summaryLabel ?? "BT.709 / SDR",
+            colorDescription: frame?.colorInfo.summaryLabel ?? "Standard (SDR)",
             isHDR: frame?.colorInfo.isHDR ?? false,
             edrHeadroom: edrHeadroom,
             avSyncOffsetMs: syncOffsetMs,

@@ -13,7 +13,7 @@ struct WatchPartyPopover: View {
         let party = session.watchParty
         VStack(alignment: .leading, spacing: 11) {
             HStack {
-                Label("LAN Watch Together", systemImage: "antenna.radiowaves.left.and.right")
+                Label("Watch Together", systemImage: "antenna.radiowaves.left.and.right")
                     .font(.system(size: 13, weight: .semibold))
                     .foregroundStyle(.white)
                 Spacer()
@@ -31,23 +31,23 @@ struct WatchPartyPopover: View {
 
             if party.role == .idle {
                 VStack(alignment: .leading, spacing: 8) {
-                    TextField("Optional room name", text: $roomNameInput)
+                    TextField("Room name (optional)", text: $roomNameInput)
                         .textFieldStyle(.roundedBorder)
                         .controlSize(.small)
 
-                    TextField("Optional 4-digit pairing PIN", text: $pinInput)
+                    TextField("Passcode (optional, 4 digits)", text: $pinInput)
                         .textFieldStyle(.roundedBorder)
                         .controlSize(.small)
 
                     HStack {
-                        Button("Host Room") {
+                        Button("Start Room") {
                             onUserInteraction()
                             party.hostRoom(roomName: roomNameInput, pin: pinInput)
                         }
                         .buttonStyle(MetalActionButtonStyle(prominent: true))
                         .controlSize(.small)
 
-                        Button("Scan LAN") {
+                        Button("Find Nearby") {
                             onUserInteraction()
                             party.startDiscovery()
                         }
@@ -58,14 +58,14 @@ struct WatchPartyPopover: View {
                     if !party.statusMessage.isEmpty {
                         Text(party.statusMessage)
                             .font(.system(size: 11.5, weight: .medium))
-                            .foregroundStyle(party.statusMessage.localizedCaseInsensitiveContains("scanning") ? .white.opacity(0.65) : .orange)
+                            .foregroundStyle(party.statusMessage.localizedCaseInsensitiveContains("looking") ? .white.opacity(0.65) : .orange)
                             .fixedSize(horizontal: false, vertical: true)
                     }
                 }
 
                 if !party.discoveredRooms.isEmpty {
                     EtchedMetalDivider()
-                    Text("Nearby Macs")
+                    Text("Nearby Rooms")
                         .font(.system(size: 11, weight: .semibold))
                         .foregroundStyle(.white.opacity(0.7))
                     ForEach(party.discoveredRooms) { room in
@@ -91,13 +91,13 @@ struct WatchPartyPopover: View {
                     .foregroundStyle(.green)
 
                 if let pin = party.activePIN, party.role == .hosting {
-                    Text("Room PIN: \(pin)")
+                    Text("Passcode: \(pin)")
                         .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
                         .foregroundStyle(.orange)
                 }
 
                 if party.connectedPeers.isEmpty {
-                    Text("Waiting for matching media peers…")
+                    Text("Waiting for friends to join…")
                         .font(.system(size: 11))
                         .foregroundStyle(.white.opacity(0.6))
                 } else {
@@ -108,7 +108,7 @@ struct WatchPartyPopover: View {
                             Text(peer.name)
                                 .font(.system(size: 11.5))
                             Spacer()
-                            Text(String(format: "%.0fms • %+.0fms", peer.rttMs, peer.driftMs))
+                            Text(String(format: "Sync %.0f ms", peer.rttMs))
                                 .font(.system(size: 10.5, design: .monospaced))
                                 .foregroundStyle(.white.opacity(0.65))
                         }
