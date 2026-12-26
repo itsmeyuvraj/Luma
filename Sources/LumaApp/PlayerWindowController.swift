@@ -548,18 +548,6 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate {
         revealHUDTemporarily()
     }
 
-    func previousChapterAndReveal() {
-        guard session.metadata != nil else { return }
-        session.previousChapter()
-        revealHUDTemporarily()
-    }
-
-    func nextChapterAndReveal() {
-        guard session.metadata != nil else { return }
-        session.nextChapter()
-        revealHUDTemporarily()
-    }
-
     func toggleABLoopWithToast() {
         guard session.metadata != nil else { return }
         session.toggleABLoop()
@@ -887,7 +875,7 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate {
             return true
         }
 
-        guard mods.intersection([.option, .control]).isEmpty || ((event.keyCode == 123 || event.keyCode == 124) && mods == [.option]) else {
+        guard mods.intersection([.option, .control]).isEmpty else {
             return false
         }
 
@@ -906,9 +894,7 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate {
 
         case 123: // Left arrow
             guard hasMedia else { return false }
-            if mods == [.option] {
-                previousChapterAndReveal()
-            } else if mods == [.shift] {
+            if mods == [.shift] {
                 seekRelativeAndReveal(-1.0)
             } else if mods.isEmpty {
                 seekRelativeAndReveal(-5.0)
@@ -919,9 +905,7 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate {
 
         case 124: // Right arrow
             guard hasMedia else { return false }
-            if mods == [.option] {
-                nextChapterAndReveal()
-            } else if mods == [.shift] {
+            if mods == [.shift] {
                 seekRelativeAndReveal(1.0)
             } else if mods.isEmpty {
                 seekRelativeAndReveal(5.0)

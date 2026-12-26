@@ -60,7 +60,6 @@ public final class MediaSession: @unchecked Sendable {
     public internal(set) var lastExportedClipURL: URL?
     public internal(set) var searchIndexRevision: UInt64 = 0
 
-    public internal(set) var currentChapter: ChapterInfo?
     public internal(set) var stats: PlaybackStats = .empty
     public internal(set) var recentFiles: [MediaHistoryEntry] = []
 
@@ -370,7 +369,6 @@ public final class MediaSession: @unchecked Sendable {
                 self.selectedVideoTrackID = vIdx
                 self.selectedAudioTrackID = finalAudioIdx
                 self.selectedSubtitleTrackID = finalSubIdx
-                self.currentChapter = self.chapter(at: resumePTS, in: meta.chapters)
                 self.recentFiles = updatedRecents
                 self.state = autoPlay ? .playing : .paused
                 self.startUITimer(expectedGeneration: currentOpenGen)
@@ -478,7 +476,6 @@ public final class MediaSession: @unchecked Sendable {
         searchIndexRevision &+= 1
         bitrateSamplesMbps = []
         currentBitrateMbps = 0
-        currentChapter = nil
         subtitleDelay = 0.0
         audioDelay = 0.0
         loopStart = nil
@@ -1497,33 +1494,6 @@ public final class MediaSession: @unchecked Sendable {
         }
     }
 
-    public func jumpToChapter(_ chapter: ChapterInfo) {
-        seek(to: chapter.startTime)
-    }
-
-    public func nextChapter() {
-        guard let chapters = metadata?.chapters, !chapters.isEmpty else { return }
-        let t = clock.currentMediaTime()
-        if let next = chapters.first(where: { $0.startTime > t + 0.2 }) {
-            seek(to: next.startTime)
-        }
-    }
-
-    public func previousChapter() {
-        guard let chapters = metadata?.chapters, !chapters.isEmpty else { return }
-        let t = clock.currentMediaTime()
-        if let prev = chapters.last(where: { $0.startTime < t - 2.0 }) {
-            seek(to: prev.startTime)
-        } else if let first = chapters.first {
-            seek(to: first.startTime)
-        }
-    }
-
-    public func chapter(at time: TimeInterval) -> ChapterInfo? {
-        guard let chapters = metadata?.chapters else { return nil }
-        return chapter(at: time, in: chapters)
-    }
-
     public func requestHoverThumbnail(
         at seconds: TimeInterval,
         completion: @escaping @Sendable (TimeInterval, NSImage?) -> Void
@@ -1814,7 +1784,6 @@ public final class MediaSession: @unchecked Sendable {
             if d.hasHDR10Plus { return "HDR10+" }
             return nil
         }
-        let chapterNow = metadata.flatMap { chapter(at: nowPTS, in: $0.chapters) }
         let newStats = PlaybackStats(
             videoCodec: videoCodec,
             audioCodec: audioCodec,
@@ -1843,9 +1812,6 @@ public final class MediaSession: @unchecked Sendable {
         }
         if activeSecondarySubtitleCue != secondaryCue {
             activeSecondarySubtitleCue = secondaryCue
-        }
-        if currentChapter != chapterNow {
-            currentChapter = chapterNow
         }
         if stats != newStats {
             stats = newStats
@@ -1932,10 +1898,6 @@ public final class MediaSession: @unchecked Sendable {
             aspectRatio: aspectRatioMode,
             flushImmediately: false
         )
-    }
-
-    private func chapter(at time: TimeInterval, in chapters: [ChapterInfo]) -> ChapterInfo? {
-        chapters.last(where: { time >= $0.startTime })
     }
 
     @discardableResult

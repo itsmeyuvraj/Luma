@@ -24,7 +24,6 @@ enum LumaShortcutsCatalog {
                 ShortcutItem(title: "Skip Forward / Back 5s", keys: ["←", "→"]),
                 ShortcutItem(title: "Nudge Forward / Back 1s", keys: ["⇧", "← / →"]),
                 ShortcutItem(title: "Previous / Next Frame", keys: [",", "."]),
-                ShortcutItem(title: "Previous / Next Chapter", keys: ["⌥", "← / →"]),
                 ShortcutItem(title: "Skip Intro / Credits", keys: ["K"]),
                 ShortcutItem(title: "Mark Loop Start / End", keys: ["L"]),
                 ShortcutItem(title: "Slower / Faster Speed", keys: ["[", "]"]),
@@ -53,7 +52,7 @@ enum LumaShortcutsCatalog {
                 ShortcutItem(title: "Sound Sync ±50 ms", keys: ["B", "N"]),
                 ShortcutItem(title: "Next Subtitle Track", keys: ["S"]),
                 ShortcutItem(title: "Subtitle Sync ±0.1s", keys: ["G", "H"]),
-                ShortcutItem(title: "Search Words & Chapters", keys: ["⌘", "F"]),
+                ShortcutItem(title: "Search Subtitles", keys: ["⌘", "F"]),
                 ShortcutItem(title: "Look Up Word Definition", keys: ["⌥", "Click"])
             ]
         ),

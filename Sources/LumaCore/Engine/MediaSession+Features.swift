@@ -231,7 +231,7 @@ extension MediaSession {
         }
     }
 
-    // MARK: - Fast Semantic Subtitle & Chapter Search
+    // MARK: - Fast Subtitle Search
 
     public func ensureSearchIndexReady() {
         let subID = selectedSubtitleTrackID
@@ -251,18 +251,16 @@ extension MediaSession {
         }
     }
 
-    public func searchSubtitlesAndChapters(query: String, maxResults: Int = 80) -> [SubtitleSearchResult] {
+    public func searchSubtitles(query: String, maxResults: Int = 80) -> [SubtitleSearchResult] {
         var primary = subtitleEngine.currentTextCues()
         if selectedSubtitleTrackID >= 0, let fullIndexed = indexedSubtitleCues[selectedSubtitleTrackID], fullIndexed.count > primary.count {
             primary = fullIndexed
         }
         let secondary = subtitleEngine.currentSecondaryTextCues()
-        let chapters = metadata?.chapters ?? []
         return SubtitleSearchIndex.search(
             query: query,
             primaryCues: primary,
             secondaryCues: secondary,
-            chapters: chapters,
             maxResults: maxResults
         )
     }

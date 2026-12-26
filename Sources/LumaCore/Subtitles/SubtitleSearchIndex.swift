@@ -1,35 +1,24 @@
 import Foundation
 
-/// Case- and diacritic-folded search index across chapters, primary/AI subtitles, and secondary subtitles.
+/// Case- and diacritic-folded search index across primary/generated subtitles and secondary subtitles.
 public enum SubtitleSearchIndex {
     public static func search(
         query: String,
         primaryCues: [SubtitleCue],
         secondaryCues: [SubtitleCue],
-        chapters: [ChapterInfo],
         maxResults: Int = 80
     ) -> [SubtitleSearchResult] {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         let limit = max(1, maxResults)
 
         if trimmed.isEmpty {
-            // Return chapter landmarks followed by initial dialogue cues when search opens empty.
-            var results: [SubtitleSearchResult] = chapters.prefix(20).map { ch in
-                SubtitleSearchResult(
-                    id: "ch-\(ch.id)-\(ch.startTime)",
-                    title: ch.title,
-                    sourceLabel: "Chapter",
-                    timestamp: max(0, ch.startTime),
-                    isChapter: true
-                )
-            }
-            for (idx, cue) in primaryCues.prefix(max(0, limit - results.count)).enumerated() where !cue.text.isEmpty {
+            var results: [SubtitleSearchResult] = []
+            for (idx, cue) in primaryCues.prefix(limit).enumerated() where !cue.text.isEmpty {
                 results.append(SubtitleSearchResult(
                     id: "p-\(idx)-\(cue.id.uuidString)",
                     title: cue.text.replacingOccurrences(of: "\n", with: " "),
                     sourceLabel: "Subtitle",
-                    timestamp: cue.startTime,
-                    isChapter: false
+                    timestamp: cue.startTime
                 ))
             }
             return results
@@ -48,18 +37,6 @@ public enum SubtitleSearchIndex {
             return 100
         }
 
-        for ch in chapters {
-            if let s = scoreMatch(text: ch.title) {
-                scored.append((s + 40, SubtitleSearchResult(
-                    id: "ch-\(ch.id)-\(ch.startTime)",
-                    title: ch.title,
-                    sourceLabel: "Chapter",
-                    timestamp: max(0, ch.startTime),
-                    isChapter: true
-                )))
-            }
-        }
-
         for (idx, cue) in primaryCues.enumerated() where !cue.text.isEmpty {
             let line = cue.text.replacingOccurrences(of: "\n", with: " ")
             if let s = scoreMatch(text: line) {
@@ -67,8 +44,7 @@ public enum SubtitleSearchIndex {
                     id: "p-\(idx)-\(cue.id.uuidString)",
                     title: line,
                     sourceLabel: "Subtitle",
-                    timestamp: cue.startTime,
-                    isChapter: false
+                    timestamp: cue.startTime
                 )))
             }
         }
@@ -80,8 +56,7 @@ public enum SubtitleSearchIndex {
                     id: "s-\(idx)-\(cue.id.uuidString)",
                     title: line,
                     sourceLabel: "Second Subtitle",
-                    timestamp: cue.startTime,
-                    isChapter: false
+                    timestamp: cue.startTime
                 )))
             }
         }

@@ -657,7 +657,7 @@ private struct BottomControlHUDView: View {
                             session.ensureSearchIndexReady()
                             hudModel.showSubtitleSearch.toggle()
                         } label: {
-                            Label("Search Words & Chapters (⌘F)", systemImage: "magnifyingglass")
+                            Label("Search Subtitles (⌘F)", systemImage: "magnifyingglass")
                         }
 
                         Button {
@@ -786,18 +786,6 @@ private struct TransportControlsRow: View {
 
     var body: some View {
         HStack(spacing: 4) {
-            if !(session.metadata?.chapters.isEmpty ?? true) {
-                Button {
-                    onUserInteraction()
-                    session.previousChapter()
-                } label: {
-                    Image(systemName: "backward.end.fill")
-                        .font(.system(size: 11.5))
-                }
-                .buttonStyle(IINAIconButtonStyle(size: 26))
-                .help("Previous Chapter (⌥←)")
-            }
-
             Button {
                 onUserInteraction()
                 session.seekRelative(-10)
@@ -825,18 +813,6 @@ private struct TransportControlsRow: View {
                     .font(.system(size: 14))
             }
             .buttonStyle(IINAIconButtonStyle(size: 28))
-
-            if !(session.metadata?.chapters.isEmpty ?? true) {
-                Button {
-                    onUserInteraction()
-                    session.nextChapter()
-                } label: {
-                    Image(systemName: "forward.end.fill")
-                        .font(.system(size: 11.5))
-                }
-                .buttonStyle(IINAIconButtonStyle(size: 26))
-                .help("Next Chapter (⌥→)")
-            }
         }
     }
 }
@@ -960,7 +936,7 @@ private struct TracksMenuView: View {
                     session.ensureSearchIndexReady()
                     hudModel.showSubtitleSearch = true
                 } label: {
-                    Label("Search Words & Chapters… (⌘F)", systemImage: "magnifyingglass")
+                    Label("Search Subtitles… (⌘F)", systemImage: "magnifyingglass")
                 }
 
                 Divider()
@@ -1152,24 +1128,6 @@ private struct TracksMenuView: View {
                     }
                 }
             }
-
-            if let chapters = session.metadata?.chapters, !chapters.isEmpty {
-                Section("Chapters") {
-                    ForEach(chapters) { ch in
-                        Button {
-                            onUserInteraction()
-                            session.jumpToChapter(ch)
-                        } label: {
-                            let label = "\(formatTimestamp(ch.startTime))  \(ch.title)"
-                            if session.currentChapter?.id == ch.id {
-                                Label(label, systemImage: "checkmark")
-                            } else {
-                                Text(label)
-                            }
-                        }
-                    }
-                }
-            }
         } label: {
             Image(systemName: "captions.bubble")
                 .font(.system(size: 13))
@@ -1179,7 +1137,7 @@ private struct TracksMenuView: View {
         .menuStyle(.borderlessButton)
         .menuIndicator(.hidden)
         .fixedSize()
-        .help("Audio, Subtitles & Chapters")
+        .help("Audio & Subtitles")
     }
 }
 
@@ -1375,12 +1333,6 @@ private struct ScrubTimelineRow: View {
                         isDragging: isDragging,
                         dragProgress: dragProgress
                     )
-
-                    TimelineChapterMarkersLayer(
-                        session: session,
-                        trackWidth: trackWidth,
-                        markerHeight: (isHovering || isDragging) ? 7 : 5
-                    )
                 }
                 .frame(height: 22)
                 .contentShape(Rectangle())
@@ -1532,27 +1484,6 @@ private struct TimelineProgressLayer: View {
     }
 }
 
-private struct TimelineChapterMarkersLayer: View {
-    @Bindable var session: MediaSession
-    let trackWidth: CGFloat
-    let markerHeight: CGFloat
-
-    var body: some View {
-        let total = session.duration
-        if let chapters = session.metadata?.chapters, total > 0 {
-            ForEach(chapters) { ch in
-                let ratio = min(1.0, max(0.0, ch.startTime / total))
-                if ratio > 0.01 && ratio < 0.99 {
-                    Rectangle()
-                        .fill(.black.opacity(0.8))
-                        .frame(width: 2, height: markerHeight)
-                        .offset(x: trackWidth * ratio - 1)
-                }
-            }
-        }
-    }
-}
-
 private struct HoverThumbnailPreviewCard: View {
     @Bindable var session: MediaSession
     let previewImage: NSImage?
@@ -1570,19 +1501,11 @@ private struct HoverThumbnailPreviewCard: View {
                     .clipShape(RoundedRectangle(cornerRadius: 8))
             }
 
-            VStack(spacing: 1) {
-                Text(formatTimestamp(previewTime))
-                    .font(.system(size: 11, weight: .semibold, design: .monospaced))
-                    .foregroundStyle(.white)
-                if let ch = session.chapter(at: previewTime) {
-                    Text(ch.title)
-                        .font(.system(size: 10))
-                        .foregroundStyle(.white.opacity(0.72))
-                        .lineLimit(1)
-                }
-            }
-            .padding(.horizontal, 8)
-            .padding(.vertical, 3)
+            Text(formatTimestamp(previewTime))
+                .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                .foregroundStyle(.white)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 3)
         }
         .padding(6)
         .frame(width: 188)

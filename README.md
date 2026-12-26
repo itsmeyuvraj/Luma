@@ -8,9 +8,9 @@ Luma is a modern macOS media player designed for smooth, low‑latency playback 
 - **MetalFX Spatial Upscaling, Cinema Shaders & Auto‑Crop** – Apple MetalFX spatial upscaling with Debanding, Contrast‑Adaptive Sharpening (CAS), Anime Line Restoration, and hysteresis‑stabilized Auto Black‑Bar Crop.
 - **Cinema Audio Engine** – 10‑band parametric EQ presets, Night Mode DRC, multichannel 5.1/7.1 downmix & spatial pass‑through, automatic silence skip (2.0x), and scrubber audio waveform visualization.
 - **Bilingual Subtitles, AI Transcription & Word Lookup** – SRT, VTT, ASS/SSA (`\an1..9` alignment, `\pos`, styling), PGS bitmaps, dual bilingual subtitle tracks, on‑device Speech transcription/translation, and `⌥+Click` macOS Dictionary lookup with configurable auto‑pause.
-- **Instant Subtitle & Chapter Search (`⌘F`)** – Live full‑text cue & chapter search with query highlighting, keyboard navigation, and hover/scroll thumbnail previews.
+- **Instant Subtitle Search (`⌘F`)** – Live full‑text subtitle search with query highlighting, keyboard navigation, and hover/scroll thumbnail previews.
 - **Lossless A‑B Clip & GIF Exporter (`⇧⌘E`)** – Keyframe‑aligned MP4/MKV copy plus H.264, HEVC, ProRes 422, and Animated GIF export with estimated frame count and optional subtitle burn‑in.
-- **Smart Intro/Credits Skip (`K`) & LAN Watch‑Together (`⌘⇧W`)** – Automatic chapter/silence intro detection, zero‑config Bonjour P2P Watch‑Together rooms, Picture‑in‑Picture, playlists, and `⌘/` shortcut overlay.
+- **Smart Intro/Credits Skip (`K`) & LAN Watch‑Together (`⌘⇧W`)** – Automatic intro detection, zero‑config Bonjour P2P Watch‑Together rooms, Picture‑in‑Picture, playlists, and `⌘/` shortcut overlay.
 - **Automated Test Suite** – Unit and integration tests covering HDR10/EDR & Dolby Vision Metal rendering, MetalFX/shaders, CoreAudio routing, subtitle styling, clip export, and LAN sync.
 
 ## Installation
@@ -74,14 +74,13 @@ The resulting `.app` bundle will be placed in `dist/Luma.app`. You can also gene
 - Use the menu bar, floating HUD, or keyboard shortcuts (press `⌘/` in app for the full list):
   - `Space` – Play / Pause
   - `← / →` – Seek ±5s (`⇧← / ⇧→` fine ±1s, `,` / `.` frame step)
-  - `⌥← / ⌥→` – Previous / Next chapter
   - `K` – Skip Intro / Outro (when active)
   - `L` – Mark / clear A‑B Loop (`⇧⌘E` to export clip / GIF)
   - `↑ / ↓` / `M` – Volume up/down / Mute
   - `F` (`2× Click`) – Toggle fullscreen (`⌥⌘P` Picture in Picture, `R` cycle aspect ratio)
   - `I` / `⌥I` – Toggle pipeline stats / real‑time GPU Color Scopes
   - `A` / `S` – Cycle Audio / Subtitle track (`B`/`N` audio delay ±50ms, `G`/`H` subtitle timing ±0.1s)
-  - `⌘F` – Search subtitles & chapters (`⌥+Click` on a subtitle word for dictionary lookup)
+  - `⌘F` – Search subtitles (`⌥+Click` on a subtitle word for dictionary lookup)
   - `P` – Toggle playlist drawer | `⌘S` – Save HDR/SDR screenshot | `⌘⇧W` – LAN Watch‑Together (local Wi‑Fi / Tailscale; uses macOS Local Network permission)
 
 ## Contributing

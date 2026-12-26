@@ -517,7 +517,7 @@ final class FeatureSuiteTests: XCTestCase {
         XCTAssertEqual(tl.y, tr.y, accuracy: 0.001)
     }
 
-    // MARK: - 5. Semantic Subtitle & Chapter Search + Fast MKV Index
+    // MARK: - 5. Semantic Subtitle Search + Fast MKV Index
 
     func testSemanticSearchAndFastSubtitleExtraction() throws {
         let primary = [
@@ -527,19 +527,15 @@ final class FeatureSuiteTests: XCTestCase {
         let secondary = [
             SubtitleCue(startTime: 12.0, endTime: 15.0, text: "Nos vemos en el Café Noir")
         ]
-        let chapters = [
-            ChapterInfo(id: 0, title: "Cafe Opening Prologue", startTime: 0.0, endTime: 30.0)
-        ]
 
         let hits = SubtitleSearchIndex.search(
             query: "cafe",
             primaryCues: primary,
-            secondaryCues: secondary,
-            chapters: chapters
+            secondaryCues: secondary
         )
-        XCTAssertGreaterThanOrEqual(hits.count, 3)
-        XCTAssertTrue(hits[0].isChapter)
-        XCTAssertEqual(hits[0].timestamp, 0.0, accuracy: 0.01)
+        XCTAssertEqual(hits.count, 2)
+        XCTAssertEqual(hits[0].sourceLabel, "Subtitle")
+        XCTAssertEqual(hits[0].timestamp, 12.0, accuracy: 0.01)
 
         try requireFFmpeg()
         let dir = try makeTempDir()

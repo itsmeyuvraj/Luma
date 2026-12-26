@@ -159,14 +159,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         windowController?.stepBackwardFrameAndReveal()
     }
 
-    @objc private func nextChapterMenuAction(_ sender: Any?) {
-        windowController?.nextChapterAndReveal()
-    }
-
-    @objc private func previousChapterMenuAction(_ sender: Any?) {
-        windowController?.previousChapterAndReveal()
-    }
-
     @objc private func nextTrackMenuAction(_ sender: Any?) {
         windowController?.playNextInPlaylist()
     }
@@ -430,8 +422,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         playbackMenu.addItem(makeMenuItem(title: "Next Frame", action: #selector(stepForwardFrameMenuAction(_:)), key: "."))
         playbackMenu.addItem(makeMenuItem(title: "Previous Frame", action: #selector(stepBackwardFrameMenuAction(_:)), key: ","))
         playbackMenu.addItem(.separator())
-        playbackMenu.addItem(makeMenuItem(title: "Next Chapter", action: #selector(nextChapterMenuAction(_:)), key: rightKey, modifiers: [.option]))
-        playbackMenu.addItem(makeMenuItem(title: "Previous Chapter", action: #selector(previousChapterMenuAction(_:)), key: leftKey, modifiers: [.option]))
         playbackMenu.addItem(makeMenuItem(title: "Skip Intro / Credits", action: #selector(skipIntroMenuAction(_:)), key: "k"))
         playbackMenu.addItem(.separator())
         playbackMenu.addItem(makeMenuItem(title: "Next in Playlist", action: #selector(nextTrackMenuAction(_:))))
@@ -491,7 +481,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         subtitlesMenu.addItem(makeSubmenuItem(title: "Subtitle Track", assignTo: &subtitleTrackMenu))
         subtitlesMenu.addItem(makeMenuItem(title: "Add Subtitle File…", action: #selector(openSubtitleMenuAction(_:))))
         subtitlesMenu.addItem(makeMenuItem(title: "Add Second Subtitle…", action: #selector(openSecondarySubtitleMenuAction(_:))))
-        subtitlesMenu.addItem(makeMenuItem(title: "Search Words & Chapters…", action: #selector(toggleSubtitleSearchMenuAction(_:)), key: "f", modifiers: [.command]))
+        subtitlesMenu.addItem(makeMenuItem(title: "Search Subtitles…", action: #selector(toggleSubtitleSearchMenuAction(_:)), key: "f", modifiers: [.command]))
         subtitlesMenu.addItem(makeMenuItem(title: "Create or Translate Subtitles…", action: #selector(openAISubtitleMenuAction(_:))))
         subtitlesMenu.addItem(.separator())
         subtitlesMenu.addItem(makeMenuItem(title: "Subtitles Earlier (-0.1s)", action: #selector(subtitleDelayEarlierMenuAction(_:)), key: "g"))
@@ -602,8 +592,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
              #selector(fineSeekBackwardMenuAction(_:)),
              #selector(stepForwardFrameMenuAction(_:)),
              #selector(stepBackwardFrameMenuAction(_:)),
-             #selector(nextChapterMenuAction(_:)),
-             #selector(previousChapterMenuAction(_:)),
              #selector(increaseSpeedMenuAction(_:)),
              #selector(decreaseSpeedMenuAction(_:)),
              #selector(resetSpeedMenuAction(_:)),

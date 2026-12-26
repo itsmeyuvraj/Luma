@@ -760,20 +760,17 @@ public struct SubtitleSearchResult: Identifiable, Hashable, Sendable {
     public let title: String
     public let sourceLabel: String
     public let timestamp: TimeInterval
-    public let isChapter: Bool
 
     public init(
         id: String,
         title: String,
         sourceLabel: String,
-        timestamp: TimeInterval,
-        isChapter: Bool = false
+        timestamp: TimeInterval
     ) {
         self.id = id
         self.title = title
         self.sourceLabel = sourceLabel
         self.timestamp = timestamp
-        self.isChapter = isChapter
     }
 }
 

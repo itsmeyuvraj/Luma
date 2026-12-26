@@ -14,12 +14,12 @@ struct SubtitleSearchDrawer: View {
 
     private var results: [SubtitleSearchResult] {
         _ = session.searchIndexRevision
-        return session.searchSubtitlesAndChapters(query: query)
+        return session.searchSubtitles(query: query)
     }
 
     var body: some View {
         let items = results
-        let hasTextSubs = !session.searchSubtitlesAndChapters(query: "").isEmpty || session.hasTranslatableTextSubtitles
+        let hasTextSubs = !session.searchSubtitles(query: "").isEmpty || session.hasTranslatableTextSubtitles
 
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 8) {
@@ -27,7 +27,7 @@ struct SubtitleSearchDrawer: View {
                     .font(.system(size: 13, weight: .semibold))
                     .foregroundStyle(.white.opacity(0.75))
 
-                TextField("Search spoken words or chapters…", text: $query)
+                TextField("Search subtitles…", text: $query)
                     .textFieldStyle(.plain)
                     .font(.system(size: 13.5))
                     .foregroundStyle(.white)
@@ -71,7 +71,7 @@ struct SubtitleSearchDrawer: View {
                 }
                 .padding(.vertical, 6)
             } else if items.isEmpty {
-                Text("No matching subtitles or chapters found.")
+                Text("No matching subtitles found.")
                     .font(.system(size: 12))
                     .foregroundStyle(.white.opacity(0.6))
                     .padding(.vertical, 14)
@@ -91,7 +91,7 @@ struct SubtitleSearchDrawer: View {
                                         } else {
                                             Color.white.opacity(0.06)
                                                 .overlay(
-                                                    Image(systemName: item.isChapter ? "bookmark.fill" : "text.quote")
+                                                    Image(systemName: "text.quote")
                                                         .font(.system(size: 11))
                                                         .foregroundStyle(.white.opacity(0.45))
                                                 )
