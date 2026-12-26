@@ -47,17 +47,17 @@ struct SubtitleSearchDrawer: View {
                 }
 
                 Button("Close", action: onClose)
-                    .buttonStyle(MetalActionButtonStyle(prominent: false))
+                    .buttonStyle(IINAActionButtonStyle(prominent: false))
                     .controlSize(.small)
             }
             .padding(.horizontal, 10)
             .padding(.vertical, 7)
-            .recessedMetalGroove(cornerRadius: 9)
+            .frostedInputGroove(cornerRadius: 8)
 
             if !hasTextSubs {
                 HStack(spacing: 10) {
                     Image(systemName: "sparkles")
-                        .foregroundStyle(.orange)
+                        .foregroundStyle(Color.accentColor)
                     Text("No searchable subtitles found.")
                         .font(.system(size: 11.5))
                         .foregroundStyle(.white.opacity(0.75))
@@ -66,7 +66,7 @@ struct SubtitleSearchDrawer: View {
                         onClose()
                         onStartAITranscribe()
                     }
-                    .buttonStyle(MetalActionButtonStyle(prominent: true))
+                    .buttonStyle(IINAActionButtonStyle(prominent: true))
                     .controlSize(.small)
                 }
                 .padding(.vertical, 6)
@@ -109,7 +109,7 @@ struct SubtitleSearchDrawer: View {
                                         HStack(spacing: 6) {
                                             Text(formatTimestamp(item.timestamp))
                                                 .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
-                                                .foregroundStyle(.orange)
+                                                .foregroundStyle(Color.accentColor)
                                             Text(item.sourceLabel)
                                                 .font(.system(size: 10))
                                                 .foregroundStyle(.white.opacity(0.55))
@@ -158,7 +158,7 @@ struct SubtitleSearchDrawer: View {
         }
         .padding(14)
         .frame(width: 470)
-        .brushedMetalSurface(.panel, cornerRadius: 16, translucent: true)
+        .frostedSurface(.panel, cornerRadius: 12, translucent: true)
         .onAppear {
             isSearchFocused = true
             session.ensureSearchIndexReady()
@@ -215,8 +215,8 @@ struct SubtitleSearchDrawer: View {
             range: searchStart..<title.endIndex
         ) {
             if let attrRange = Range(match, in: attributed) {
-                attributed[attrRange].foregroundColor = .orange
-                attributed[attrRange].backgroundColor = Color.orange.opacity(0.22)
+                attributed[attrRange].foregroundColor = .white
+                attributed[attrRange].backgroundColor = Color.accentColor.opacity(0.38)
             }
             searchStart = match.upperBound
         }

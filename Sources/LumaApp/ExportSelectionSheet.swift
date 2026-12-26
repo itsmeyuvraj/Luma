@@ -39,7 +39,7 @@ struct ExportSelectionSheet: View {
                 .buttonStyle(.plain)
             }
 
-            EtchedMetalDivider()
+            HairlineDivider()
 
             HStack(spacing: 12) {
                 timeAdjustBox(title: "Start", time: customStart) { delta in
@@ -59,7 +59,7 @@ struct ExportSelectionSheet: View {
                         .foregroundStyle(.white.opacity(0.58))
                     Text(String(format: "%.1fs", dur))
                         .font(.system(size: 12.5, weight: .semibold, design: .monospaced))
-                        .foregroundStyle(.orange)
+                        .foregroundStyle(Color.accentColor)
                     Text("~\(estimatedFrames) frames")
                         .font(.system(size: 10, design: .monospaced))
                         .foregroundStyle(.white.opacity(0.62))
@@ -124,7 +124,7 @@ struct ExportSelectionSheet: View {
                     Button("Reveal in Finder") {
                         NSWorkspace.shared.activateFileViewerSelecting([outURL])
                     }
-                    .buttonStyle(MetalActionButtonStyle(prominent: false))
+                    .buttonStyle(IINAActionButtonStyle(prominent: false))
                     .controlSize(.small)
                 }
             }
@@ -135,10 +135,10 @@ struct ExportSelectionSheet: View {
                     Button("Cancel Export") {
                         session.cancelABClipExport()
                     }
-                    .buttonStyle(MetalActionButtonStyle(prominent: false))
+                    .buttonStyle(IINAActionButtonStyle(prominent: false))
                 } else {
                     Button("Close", action: onClose)
-                        .buttonStyle(MetalActionButtonStyle(prominent: false))
+                        .buttonStyle(IINAActionButtonStyle(prominent: false))
                     Button("Export Clip") {
                         session.setABLoopRange(start: customStart, end: customEnd)
                         session.startABClipExport(
@@ -148,14 +148,14 @@ struct ExportSelectionSheet: View {
                             burnInSubtitles: burnSubtitles
                         )
                     }
-                    .buttonStyle(MetalActionButtonStyle(prominent: true))
+                    .buttonStyle(IINAActionButtonStyle(prominent: true))
                 }
             }
         }
         .foregroundStyle(.white)
         .padding(18)
         .frame(width: 440)
-        .brushedMetalSurface(.panel, cornerRadius: 18, translucent: true)
+        .frostedSurface(.panel, cornerRadius: 14, translucent: true)
         .onAppear {
             session.clearClipExportStatus()
             let total = session.duration > 0 ? session.duration : max(20.0, session.currentTime + 15.0)
@@ -177,13 +177,13 @@ struct ExportSelectionSheet: View {
                 .foregroundStyle(.white.opacity(0.58))
             HStack(spacing: 4) {
                 Button("-1s") { onAdjust(-1) }
-                    .buttonStyle(MetalActionButtonStyle(prominent: false))
+                    .buttonStyle(IINAActionButtonStyle(prominent: false))
                     .controlSize(.mini)
                 Text(formatTime(time))
                     .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
                     .frame(width: 58, alignment: .center)
                 Button("+1s") { onAdjust(1) }
-                    .buttonStyle(MetalActionButtonStyle(prominent: false))
+                    .buttonStyle(IINAActionButtonStyle(prominent: false))
                     .controlSize(.mini)
             }
         }

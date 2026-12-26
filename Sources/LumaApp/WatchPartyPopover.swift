@@ -22,12 +22,12 @@ struct WatchPartyPopover: View {
                         onUserInteraction()
                         party.leaveRoom()
                     }
-                    .buttonStyle(MetalActionButtonStyle(prominent: false))
+                    .buttonStyle(IINAActionButtonStyle(prominent: false))
                     .controlSize(.small)
                 }
             }
 
-            EtchedMetalDivider()
+            HairlineDivider()
 
             if party.role == .idle {
                 VStack(alignment: .leading, spacing: 8) {
@@ -44,27 +44,27 @@ struct WatchPartyPopover: View {
                             onUserInteraction()
                             party.hostRoom(roomName: roomNameInput, pin: pinInput)
                         }
-                        .buttonStyle(MetalActionButtonStyle(prominent: true))
+                        .buttonStyle(IINAActionButtonStyle(prominent: true))
                         .controlSize(.small)
 
                         Button("Find Nearby") {
                             onUserInteraction()
                             party.startDiscovery()
                         }
-                        .buttonStyle(MetalActionButtonStyle(prominent: false))
+                        .buttonStyle(IINAActionButtonStyle(prominent: false))
                         .controlSize(.small)
                     }
 
                     if !party.statusMessage.isEmpty {
                         Text(party.statusMessage)
                             .font(.system(size: 11.5, weight: .medium))
-                            .foregroundStyle(party.statusMessage.localizedCaseInsensitiveContains("looking") ? .white.opacity(0.65) : .orange)
+                            .foregroundStyle(party.statusMessage.localizedCaseInsensitiveContains("looking") ? .white.opacity(0.65) : Color.accentColor)
                             .fixedSize(horizontal: false, vertical: true)
                     }
                 }
 
                 if !party.discoveredRooms.isEmpty {
-                    EtchedMetalDivider()
+                    HairlineDivider()
                     Text("Nearby Rooms")
                         .font(.system(size: 11, weight: .semibold))
                         .foregroundStyle(.white.opacity(0.7))
@@ -80,7 +80,7 @@ struct WatchPartyPopover: View {
                                 onUserInteraction()
                                 party.joinRoom(room, pin: pinInput.isEmpty ? nil : pinInput)
                             }
-                            .buttonStyle(MetalActionButtonStyle(prominent: true))
+                            .buttonStyle(IINAActionButtonStyle(prominent: true))
                             .controlSize(.mini)
                         }
                     }
@@ -93,7 +93,7 @@ struct WatchPartyPopover: View {
                 if let pin = party.activePIN, party.role == .hosting {
                     Text("Passcode: \(pin)")
                         .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
-                        .foregroundStyle(.orange)
+                        .foregroundStyle(Color.accentColor)
                 }
 
                 if party.connectedPeers.isEmpty {
@@ -119,7 +119,12 @@ struct WatchPartyPopover: View {
         .foregroundStyle(.white.opacity(0.92))
         .padding(14)
         .frame(width: 310)
-        .background(Color(white: 0.11).opacity(0.85))
+        .background {
+            ZStack {
+                VisualEffectBlur(material: .popover, blendingMode: .withinWindow)
+                Color(white: 0.10).opacity(0.45)
+            }
+        }
         .preferredColorScheme(.dark)
         .onAppear {
             hudModel.activePopoverCount += 1

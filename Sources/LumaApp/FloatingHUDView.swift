@@ -24,7 +24,7 @@ struct FloatingHUDView: View {
     @State private var showRemainingTime = false
     @State private var hudOffset: CGSize = .zero
     @State private var activeDragTranslation: CGSize = .zero
-    @State private var hudSize: CGSize = CGSize(width: 740, height: 94)
+    @State private var hudSize: CGSize = CGSize(width: 680, height: 84)
     @State private var aiSheetTranslateOnly = false
     @State private var translationState = LiveAITranslationState()
     @State private var recentThumbnails: [String: NSImage] = [:]
@@ -43,17 +43,18 @@ struct FloatingHUDView: View {
             )
             let previewBelow = centerPoint.y < canvasSize.height * 0.38
             let isTopTitleVisible = (session.metadata != nil && hudModel.isHUDVisible && !hudModel.isPiPActive)
-            let baseOverlayTopOffset: CGFloat = isTopTitleVisible ? 44 : 18
+            let baseOverlayTopOffset: CGFloat = isTopTitleVisible ? 48 : 34
 
             ZStack {
                 if session.metadata == nil {
-                    BrushedMetalBackdrop()
+                    IINAWindowBackdrop()
                         .transition(.opacity)
                 }
 
                 if session.state == .idle {
                     IdleLandingView(
                         recentFiles: session.recentFiles,
+                        availableWidth: canvasSize.width,
                         availableHeight: canvasSize.height,
                         thumbnails: $recentThumbnails,
                         onOpenFile: onOpenFile,
@@ -74,31 +75,36 @@ struct FloatingHUDView: View {
                     errorOverlayView(message: message)
                 } else if session.state == .loading {
                     ProgressView("Opening file…")
-                        .padding(.horizontal, 24)
-                        .padding(.vertical, 18)
+                        .padding(.horizontal, 22)
+                        .padding(.vertical, 16)
                         .foregroundStyle(.white)
-                        .brushedMetalSurface(.panel, cornerRadius: 16, translucent: true)
+                        .frostedSurface(.panel, cornerRadius: 12, translucent: true)
                 }
 
                 if let meta = session.metadata, hudModel.isHUDVisible, !hudModel.isPiPActive {
-                    VStack {
-                        HStack(spacing: 6) {
-                            Image(systemName: meta.videoTracks.isEmpty ? "music.note" : "film")
-                                .font(.system(size: 11, weight: .medium))
-                                .foregroundStyle(.white.opacity(0.68))
+                    VStack(spacing: 0) {
+                        ZStack {
+                            VisualEffectBlur(material: .titlebar, blendingMode: .withinWindow)
+                            Color.black.opacity(0.24)
 
-                            Text(meta.displayName)
-                                .font(.system(size: 12, weight: .medium))
-                                .foregroundStyle(.white.opacity(0.92))
-                                .lineLimit(1)
-                                .truncationMode(.middle)
+                            HStack(spacing: 6) {
+                                Image(systemName: meta.videoTracks.isEmpty ? "music.note" : "film")
+                                    .font(.system(size: 11, weight: .medium))
+                                    .foregroundStyle(.white.opacity(0.62))
+
+                                Text(meta.displayName)
+                                    .font(.system(size: 12.5, weight: .medium))
+                                    .foregroundStyle(.white.opacity(0.90))
+                                    .lineLimit(1)
+                                    .truncationMode(.middle)
+                            }
+                            .padding(.horizontal, 86)
+                            .frame(maxWidth: 620)
                         }
-                        .padding(.horizontal, 13)
-                        .padding(.vertical, 5)
-                        .brushedMetalCapsule(.pill, translucent: true)
-                        .frame(maxWidth: 520)
-                        .padding(.horizontal, 88)
-                        .padding(.top, hudModel.isFullscreen ? 12 : 9)
+                        .frame(height: hudModel.isFullscreen ? 42 : 36)
+                        .overlay(alignment: .bottom) {
+                            HairlineDivider(opacity: 0.08)
+                        }
                         Spacer()
                     }
                     .transition(.opacity)
@@ -160,7 +166,7 @@ struct FloatingHUDView: View {
                                     .padding(.horizontal, 14)
                                     .padding(.vertical, 8)
                             }
-                            .buttonStyle(MetalActionButtonStyle(prominent: true))
+                            .buttonStyle(IINAActionButtonStyle(prominent: true))
                             .padding(.trailing, 24)
                             .padding(.bottom, 134)
                         }
@@ -174,11 +180,11 @@ struct FloatingHUDView: View {
                             Spacer()
                         }
                         Text(toast)
-                            .font(.system(size: 12, weight: .semibold))
+                            .font(.system(size: 12, weight: .medium))
                             .foregroundStyle(.white.opacity(0.95))
-                            .padding(.horizontal, 15)
-                            .padding(.vertical, 7)
-                            .brushedMetalCapsule(.pill, translucent: true)
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 6)
+                            .frostedCapsule(.pill, translucent: true)
                             .padding(.top, hudModel.showSubtitleSearch ? 0 : baseOverlayTopOffset)
                             .padding(.bottom, hudModel.showSubtitleSearch ? 136 : 0)
                         if !hudModel.showSubtitleSearch {
@@ -207,7 +213,7 @@ struct FloatingHUDView: View {
                                     .controlSize(.small)
                             }
                             Text(aiProgress.stage)
-                                .font(.system(size: 12, weight: .semibold))
+                                .font(.system(size: 12, weight: .medium))
                                 .foregroundStyle(.white)
                             if let pct = aiProgress.fraction {
                                 Text("\(Int((pct * 100).rounded()))%")
@@ -222,9 +228,9 @@ struct FloatingHUDView: View {
                             }
                             .buttonStyle(.plain)
                         }
-                        .padding(.horizontal, 15)
-                        .padding(.vertical, 8)
-                        .brushedMetalCapsule(.pill, translucent: true)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 7)
+                        .frostedCapsule(.pill, translucent: true)
                         .padding(.top, offsetBottom ? 0 : stackedOffset)
                         .padding(.bottom, offsetBottom ? bottomPad : 0)
                         if !offsetBottom {
@@ -274,9 +280,9 @@ struct FloatingHUDView: View {
                             onAddFiles: onAddToPlaylist,
                             onClose: { hudModel.isPlaylistVisible = false }
                         )
-                        .padding(.top, 44)
-                        .padding(.trailing, 16)
-                        .padding(.bottom, 128)
+                        .padding(.top, 46)
+                        .padding(.trailing, 14)
+                        .padding(.bottom, 120)
                     }
                     .transition(.move(edge: .trailing).combined(with: .opacity))
                 }
@@ -312,7 +318,7 @@ struct FloatingHUDView: View {
                                 hudModel.showAISubtitleSheet = true
                             }
                         )
-                        .contentShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+                        .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
                         .gesture(hudDragGesture(canvasSize: canvasSize))
                         .background(
                             GeometryReader { hudGeo in
@@ -340,6 +346,7 @@ struct FloatingHUDView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .coordinateSpace(name: "hudCanvas")
         }
+        .ignoresSafeArea(.container, edges: .top)
         .animation(.easeInOut(duration: 0.2), value: hudModel.isHUDVisible)
         .animation(.easeInOut(duration: 0.15), value: hudModel.showStatsOverlay)
         .animation(.easeInOut(duration: 0.15), value: hudModel.showColorScopes)
@@ -518,10 +525,10 @@ struct FloatingHUDView: View {
                 .multilineTextAlignment(.center)
                 .frame(maxWidth: 360)
             Button("Open Another File…", action: onOpenFile)
-                .buttonStyle(MetalActionButtonStyle(prominent: true))
+                .buttonStyle(IINAActionButtonStyle(prominent: true))
         }
         .padding(28)
-        .brushedMetalSurface(.panel, cornerRadius: 20, translucent: false)
+        .frostedSurface(.panel, cornerRadius: 14, translucent: false)
     }
 }
 
@@ -533,7 +540,7 @@ private struct PiPMiniHUDView: View {
     var body: some View {
         VStack {
             Spacer()
-            HStack(spacing: 8) {
+            HStack(spacing: 6) {
                 Button {
                     onUserInteraction()
                     session.togglePlayPause()
@@ -541,18 +548,18 @@ private struct PiPMiniHUDView: View {
                     Image(systemName: session.state == .playing ? "pause.fill" : "play.fill")
                         .font(.system(size: 14, weight: .semibold))
                 }
-                .buttonStyle(MetalTransportButtonStyle(diameter: 32))
+                .buttonStyle(IINATransportButtonStyle(diameter: 30))
 
                 Button(action: onTogglePiP) {
                     Image(systemName: "pip.exit")
                         .font(.system(size: 13))
                 }
-                .buttonStyle(MetalIconButtonStyle(size: 28))
+                .buttonStyle(IINAIconButtonStyle(size: 28))
                 .help("Exit Picture in Picture (⌥⌘P)")
             }
             .padding(.horizontal, 10)
-            .padding(.vertical, 6)
-            .brushedMetalCapsule(.panel, translucent: true)
+            .padding(.vertical, 5)
+            .frostedCapsule(.panel, translucent: true)
             .padding(.bottom, 14)
         }
     }
@@ -592,27 +599,14 @@ private struct BottomControlHUDView: View {
             hudModel.showColorScopes ||
             session.loopStart != nil
 
-        VStack(spacing: 9) {
-            ScrubTimelineRow(
-                session: session,
-                showRemainingTime: $showRemainingTime,
-                preferPreviewBelow: preferPreviewBelow,
-                showWaveform: hudModel.showWaveform,
-                onScrubbingChanged: { hudModel.isScrubbingTimeline = $0 },
-                onUserInteraction: onUserInteraction
-            )
-
-            HStack(spacing: 12) {
-                TransportControlsRow(session: session, onUserInteraction: onUserInteraction)
-                    .padding(.horizontal, 5)
-                    .padding(.vertical, 3)
-                    .brushedMetalCapsule(.recessed, translucent: false, showsShadow: false)
-
+        VStack(spacing: 8) {
+            HStack(spacing: 8) {
                 VolumeControlsView(session: session, onUserInteraction: onUserInteraction)
+                    .frame(maxWidth: .infinity, alignment: .leading)
 
-                Spacer(minLength: 10)
+                TransportControlsRow(session: session, onUserInteraction: onUserInteraction)
 
-                HStack(spacing: 6) {
+                HStack(spacing: 3) {
                     SpeedMenuView(
                         session: session,
                         speedPresets: speedPresets,
@@ -636,7 +630,7 @@ private struct BottomControlHUDView: View {
                         Image(systemName: "slider.horizontal.3")
                             .font(.system(size: 12.5))
                     }
-                    .buttonStyle(MetalIconButtonStyle(size: 29, isActive: studioActive))
+                    .buttonStyle(IINAIconButtonStyle(size: 27, isActive: studioActive))
                     .help("Picture & Sound Settings")
                     .popover(isPresented: $showStudioPopover, arrowEdge: .top) {
                         CinemaStudioPopover(
@@ -651,10 +645,10 @@ private struct BottomControlHUDView: View {
                         onUserInteraction()
                         hudModel.isPlaylistVisible.toggle()
                     } label: {
-                        Image(systemName: "list.bullet")
+                        Image(systemName: "sidebar.right")
                             .font(.system(size: 12.5, weight: .medium))
                     }
-                    .buttonStyle(MetalIconButtonStyle(size: 29, isActive: hudModel.isPlaylistVisible))
+                    .buttonStyle(IINAIconButtonStyle(size: 27, isActive: hudModel.isPlaylistVisible))
                     .help("Show / Hide Playlist (P)")
 
                     Menu {
@@ -733,8 +727,8 @@ private struct BottomControlHUDView: View {
                     } label: {
                         Image(systemName: "ellipsis.circle")
                             .font(.system(size: 13))
-                            .foregroundStyle(moreActive ? Color.orange : .white.opacity(0.9))
-                            .frame(width: 29, height: 29)
+                            .foregroundStyle(moreActive ? Color.accentColor : .white.opacity(0.86))
+                            .frame(width: 27, height: 27)
                     }
                     .menuStyle(.borderlessButton)
                     .menuIndicator(.hidden)
@@ -746,14 +740,14 @@ private struct BottomControlHUDView: View {
 
                     Rectangle()
                         .fill(.white.opacity(0.14))
-                        .frame(width: 1, height: 16)
+                        .frame(width: 0.75, height: 14)
                         .padding(.horizontal, 2)
 
                     Button(action: onTogglePiP) {
                         Image(systemName: "pip.enter")
-                            .font(.system(size: 12.5))
+                            .font(.system(size: 12))
                     }
-                    .buttonStyle(MetalIconButtonStyle(size: 29, isActive: hudModel.isPiPActive))
+                    .buttonStyle(IINAIconButtonStyle(size: 27, isActive: hudModel.isPiPActive))
                     .help("Picture in Picture (⌥⌘P)")
 
                     Button {
@@ -761,18 +755,28 @@ private struct BottomControlHUDView: View {
                         onToggleFullscreen()
                     } label: {
                         Image(systemName: hudModel.isFullscreen ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
-                            .font(.system(size: 12.5))
+                            .font(.system(size: 12))
                     }
-                    .buttonStyle(MetalIconButtonStyle(size: 29))
+                    .buttonStyle(IINAIconButtonStyle(size: 27, isActive: hudModel.isFullscreen))
                     .help("Fullscreen (F)")
                 }
+                .frame(maxWidth: .infinity, alignment: .trailing)
             }
+
+            ScrubTimelineRow(
+                session: session,
+                showRemainingTime: $showRemainingTime,
+                preferPreviewBelow: preferPreviewBelow,
+                showWaveform: hudModel.showWaveform,
+                onScrubbingChanged: { hudModel.isScrubbingTimeline = $0 },
+                onUserInteraction: onUserInteraction
+            )
         }
         .padding(.horizontal, 16)
         .padding(.top, 10)
-        .padding(.bottom, 11)
-        .frame(maxWidth: 740)
-        .brushedMetalSurface(.panel, cornerRadius: 20, translucent: true)
+        .padding(.bottom, 10)
+        .frame(maxWidth: 680)
+        .frostedSurface(.panel, cornerRadius: 14, translucent: true)
     }
 }
 
@@ -788,9 +792,9 @@ private struct TransportControlsRow: View {
                     session.previousChapter()
                 } label: {
                     Image(systemName: "backward.end.fill")
-                        .font(.system(size: 12))
+                        .font(.system(size: 11.5))
                 }
-                .buttonStyle(MetalIconButtonStyle(size: 28))
+                .buttonStyle(IINAIconButtonStyle(size: 26))
                 .help("Previous Chapter (⌥←)")
             }
 
@@ -801,16 +805,16 @@ private struct TransportControlsRow: View {
                 Image(systemName: "gobackward.10")
                     .font(.system(size: 14))
             }
-            .buttonStyle(MetalIconButtonStyle(size: 30))
+            .buttonStyle(IINAIconButtonStyle(size: 28))
 
             Button {
                 onUserInteraction()
                 session.togglePlayPause()
             } label: {
                 Image(systemName: session.state == .playing ? "pause.fill" : "play.fill")
-                    .font(.system(size: 16, weight: .semibold))
+                    .font(.system(size: 18, weight: .semibold))
             }
-            .buttonStyle(MetalTransportButtonStyle(diameter: 38))
+            .buttonStyle(IINATransportButtonStyle(diameter: 34))
             .padding(.horizontal, 2)
 
             Button {
@@ -820,7 +824,7 @@ private struct TransportControlsRow: View {
                 Image(systemName: "goforward.10")
                     .font(.system(size: 14))
             }
-            .buttonStyle(MetalIconButtonStyle(size: 30))
+            .buttonStyle(IINAIconButtonStyle(size: 28))
 
             if !(session.metadata?.chapters.isEmpty ?? true) {
                 Button {
@@ -828,9 +832,9 @@ private struct TransportControlsRow: View {
                     session.nextChapter()
                 } label: {
                     Image(systemName: "forward.end.fill")
-                        .font(.system(size: 12))
+                        .font(.system(size: 11.5))
                 }
-                .buttonStyle(MetalIconButtonStyle(size: 28))
+                .buttonStyle(IINAIconButtonStyle(size: 26))
                 .help("Next Chapter (⌥→)")
             }
         }
@@ -842,17 +846,17 @@ private struct VolumeControlsView: View {
     let onUserInteraction: () -> Void
 
     var body: some View {
-        HStack(spacing: 6) {
+        HStack(spacing: 5) {
             Button {
                 onUserInteraction()
                 session.toggleMute()
             } label: {
                 Image(systemName: volumeIconName)
-                    .font(.system(size: 12.5))
+                    .font(.system(size: 12))
             }
-            .buttonStyle(MetalIconButtonStyle(size: 28))
+            .buttonStyle(IINAIconButtonStyle(size: 26))
 
-            MachinedVolumeSlider(
+            CleanSlider(
                 value: Binding(
                     get: { Double(session.isMuted ? 0 : session.volume) },
                     set: { val in
@@ -864,11 +868,8 @@ private struct VolumeControlsView: View {
                     }
                 )
             )
-            .frame(width: 74)
+            .frame(width: 60)
         }
-        .padding(.horizontal, 6)
-        .padding(.vertical, 3)
-        .brushedMetalCapsule(.recessed, translucent: false, showsShadow: false)
     }
 
     private var volumeIconName: String {
@@ -903,11 +904,14 @@ private struct SpeedMenuView: View {
             }
         } label: {
             Text(formatRateLabel(session.playbackRate))
-                .font(.system(size: 11, weight: .semibold, design: .monospaced))
-                .foregroundStyle(.white.opacity(0.92))
-                .padding(.horizontal, 9)
-                .padding(.vertical, 4)
-                .brushedMetalCapsule(.pill, translucent: false, includeGrain: false, showsShadow: false)
+                .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
+                .foregroundStyle(abs(session.playbackRate - 1.0) > 0.01 ? Color.accentColor : .white.opacity(0.86))
+                .padding(.horizontal, 7)
+                .padding(.vertical, 3.5)
+                .background(
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .fill(.white.opacity(abs(session.playbackRate - 1.0) > 0.01 ? 0.14 : 0.08))
+                )
         }
         .menuStyle(.borderlessButton)
         .menuIndicator(.hidden)
@@ -1192,7 +1196,7 @@ private struct PlaylistDrawerView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Text("Up Next")
+                Text("Playlist")
                     .font(.system(size: 13, weight: .semibold))
                     .foregroundStyle(.white)
                 Spacer()
@@ -1204,29 +1208,29 @@ private struct PlaylistDrawerView: View {
                     Image(systemName: "plus")
                         .font(.system(size: 11, weight: .semibold))
                 }
-                .buttonStyle(MetalIconButtonStyle(size: 24, cornerRadius: 6))
+                .buttonStyle(IINAIconButtonStyle(size: 24, cornerRadius: 6))
                 .help("Add Files to Playlist")
                 Button(action: onClose) {
                     Image(systemName: "xmark")
                         .font(.system(size: 10.5, weight: .semibold))
                 }
-                .buttonStyle(MetalIconButtonStyle(size: 24, cornerRadius: 6))
+                .buttonStyle(IINAIconButtonStyle(size: 24, cornerRadius: 6))
             }
 
-            EtchedMetalDivider()
+            HairlineDivider()
 
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: 4) {
+                LazyVStack(alignment: .leading, spacing: 3) {
                     ForEach(playlist.items) { item in
                         let isCurrent = playlist.currentItem?.id == item.id
                         HStack(spacing: 8) {
                             Image(systemName: isCurrent ? "play.fill" : "film")
                                 .font(.system(size: 10))
-                                .foregroundStyle(isCurrent ? Color.accentColor : Color.white.opacity(0.45))
+                                .foregroundStyle(isCurrent ? Color.accentColor : Color.white.opacity(0.42))
                                 .frame(width: 14)
                             Text(item.title)
                                 .font(.system(size: 12, weight: isCurrent ? .semibold : .regular))
-                                .foregroundStyle(isCurrent ? .white : .white.opacity(0.82))
+                                .foregroundStyle(isCurrent ? .white : .white.opacity(0.84))
                                 .lineLimit(1)
                             Spacer()
                             Button {
@@ -1238,7 +1242,7 @@ private struct PlaylistDrawerView: View {
                             } label: {
                                 Image(systemName: "minus.circle")
                                     .font(.system(size: 11))
-                                    .foregroundStyle(.white.opacity(0.45))
+                                    .foregroundStyle(.white.opacity(0.42))
                             }
                             .buttonStyle(.plain)
                         }
@@ -1246,12 +1250,8 @@ private struct PlaylistDrawerView: View {
                         .padding(.vertical, 6)
                         .background {
                             if isCurrent {
-                                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                    .fill(.white.opacity(0.14))
-                                    .overlay(
-                                        RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                            .strokeBorder(.white.opacity(0.22), lineWidth: 0.75)
-                                    )
+                                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                    .fill(Color.accentColor.opacity(0.22))
                             }
                         }
                         .contentShape(Rectangle())
@@ -1263,13 +1263,13 @@ private struct PlaylistDrawerView: View {
             }
         }
         .padding(14)
-        .frame(width: 280)
-        .frame(maxHeight: 390)
-        .brushedMetalSurface(.panel, cornerRadius: 18, translucent: true)
+        .frame(width: 278)
+        .frame(maxHeight: 410)
+        .frostedSurface(.panel, cornerRadius: 12, translucent: true)
     }
 }
 
-private struct MachinedVolumeSlider: View {
+private struct CleanSlider: View {
     @Binding var value: Double
     @State private var isHovering = false
     @State private var isDragging = false
@@ -1278,25 +1278,18 @@ private struct MachinedVolumeSlider: View {
         GeometryReader { geo in
             let width = max(1, geo.size.width)
             let progress = min(1.0, max(0.0, value))
-            let knobSize: CGFloat = (isHovering || isDragging) ? 12 : 10
+            let knobSize: CGFloat = (isHovering || isDragging) ? 11 : 9
 
             ZStack(alignment: .leading) {
                 Capsule()
-                    .fill(.clear)
-                    .frame(height: 5)
-                    .recessedMetalGroove(cornerRadius: 2.5)
+                    .fill(.white.opacity(0.22))
+                    .frame(height: 3)
 
                 Capsule()
-                    .fill(
-                        LinearGradient(
-                            colors: [Color(white: 0.96), Color(white: 0.72)],
-                            startPoint: .top,
-                            endPoint: .bottom
-                        )
-                    )
-                    .frame(width: max(0, width * progress), height: 4)
+                    .fill(.white.opacity(0.88))
+                    .frame(width: max(0, width * progress), height: 3)
 
-                MachinedThumbKnob(diameter: knobSize, isActive: isHovering || isDragging)
+                CleanSliderThumb(diameter: knobSize, isActive: isHovering || isDragging)
                     .offset(x: max(0, min(width - knobSize, width * progress - knobSize * 0.5)))
             }
             .frame(height: 20)
@@ -1350,35 +1343,34 @@ private struct ScrubTimelineRow: View {
                         )
                         .position(
                             x: min(max(94, previewProgress * trackWidth), max(94, trackWidth - 94)),
-                            y: preferPreviewBelow ? 94 : -66
+                            y: preferPreviewBelow ? 96 : -142
                         )
                         .allowsHitTesting(false)
                     }
 
                     Capsule()
-                        .fill(.clear)
-                        .frame(height: (isHovering || isDragging) ? 7 : 5)
-                        .recessedMetalGroove(cornerRadius: 3.5)
+                        .fill(.white.opacity(0.22))
+                        .frame(height: (isHovering || isDragging) ? 5 : 3.5)
 
                     if showWaveform && !session.waveformEnvelope.buckets.isEmpty {
                         TimelineAudioWaveformLayer(
                             buckets: session.waveformEnvelope.buckets,
                             trackWidth: trackWidth,
-                            maxHeight: (isHovering || isDragging) ? 14 : 10
+                            maxHeight: (isHovering || isDragging) ? 13 : 9
                         )
                     }
 
                     TimelineABLoopLayer(
                         session: session,
                         trackWidth: trackWidth,
-                        barHeight: (isHovering || isDragging) ? 7 : 5
+                        barHeight: (isHovering || isDragging) ? 5 : 3.5
                     )
 
                     TimelineProgressLayer(
                         session: session,
                         trackWidth: trackWidth,
-                        barHeight: (isHovering || isDragging) ? 6 : 4,
-                        knobSize: (isHovering || isDragging) ? 14 : 11,
+                        barHeight: (isHovering || isDragging) ? 5 : 3.5,
+                        knobSize: (isHovering || isDragging) ? 12 : 9,
                         isHovering: isHovering,
                         isDragging: isDragging,
                         dragProgress: dragProgress
@@ -1387,7 +1379,7 @@ private struct ScrubTimelineRow: View {
                     TimelineChapterMarkersLayer(
                         session: session,
                         trackWidth: trackWidth,
-                        markerHeight: (isHovering || isDragging) ? 8 : 6
+                        markerHeight: (isHovering || isDragging) ? 7 : 5
                     )
                 }
                 .frame(height: 22)
@@ -1508,7 +1500,7 @@ private struct TimelineABLoopLayer: View {
             let startR = min(1.0, max(0.0, a / total))
             let endR = min(1.0, max(startR, b / total))
             Capsule()
-                .fill(Color.orange.opacity(0.85))
+                .fill(Color.accentColor.opacity(0.85))
                 .frame(width: max(3, (endR - startR) * trackWidth), height: barHeight)
                 .offset(x: startR * trackWidth)
         }
@@ -1531,16 +1523,10 @@ private struct TimelineProgressLayer: View {
 
         ZStack(alignment: .leading) {
             Capsule()
-                .fill(
-                    LinearGradient(
-                        colors: [Color(white: 0.98), Color(white: 0.74)],
-                        startPoint: .top,
-                        endPoint: .bottom
-                    )
-                )
+                .fill(.white.opacity(0.88))
                 .frame(width: max(0, trackWidth * activeProgress), height: barHeight)
 
-            MachinedThumbKnob(diameter: knobSize, isActive: isHovering || isDragging)
+            CleanSliderThumb(diameter: knobSize, isActive: isHovering || isDragging)
                 .offset(x: max(0, min(trackWidth - knobSize, trackWidth * activeProgress - knobSize * 0.5)))
         }
     }
@@ -1600,7 +1586,7 @@ private struct HoverThumbnailPreviewCard: View {
         }
         .padding(6)
         .frame(width: 188)
-        .brushedMetalSurface(.card, cornerRadius: 11, translucent: true)
+        .frostedSurface(.card, cornerRadius: 10, translucent: true)
     }
 }
 
@@ -1614,9 +1600,9 @@ struct StatsOverlayView: View {
         VStack(alignment: .leading, spacing: 6) {
             Text("VIDEO & SOUND INFO")
                 .font(.system(size: 10, weight: .bold, design: .monospaced))
-                .foregroundStyle(.white.opacity(0.7))
+                .foregroundStyle(.white.opacity(0.68))
 
-            EtchedMetalDivider()
+            HairlineDivider()
                 .padding(.bottom, 2)
 
             statRow("Hardware", stats.isHardwareDecode ? "Active" : "Standard")
@@ -1631,7 +1617,7 @@ struct StatsOverlayView: View {
             statRow("Sound Sync", String(format: "%+.0f ms", stats.avSyncOffsetMs))
         }
         .padding(14)
-        .brushedMetalSurface(.panel, cornerRadius: 14, translucent: true)
+        .frostedSurface(.panel, cornerRadius: 12, translucent: true)
     }
 
     private func statRow(_ key: String, _ value: String) -> some View {
@@ -2066,19 +2052,19 @@ private struct AISubtitleGeneratorCard: View {
             HStack {
                 Spacer()
                 Button("Cancel", action: onCancel)
-                    .buttonStyle(MetalActionButtonStyle(prominent: false))
+                    .buttonStyle(IINAActionButtonStyle(prominent: false))
                 Button(translateOnly ? "Translate" : "Create Subtitles") {
                     let target = selectedTargetLang.isEmpty ? nil : selectedTargetLang
                     let src = translateOnly ? selectedTranslationSource : selectedSpeechLocale
                     onStart(src, target, translateOnly, bilingualMode && target != nil, saveSRTFile)
                 }
-                .buttonStyle(MetalActionButtonStyle(prominent: true))
+                .buttonStyle(IINAActionButtonStyle(prominent: true))
                 .disabled(isLoadingLocales || (translateOnly && (selectedTargetLang.isEmpty || hasSameSourceAndTarget)))
             }
         }
         .padding(20)
         .frame(width: 416)
-        .brushedMetalSurface(.panel, cornerRadius: 18, translucent: true)
+        .frostedSurface(.panel, cornerRadius: 14, translucent: true)
         .task {
             translateOnly = translateOnlyDefault && session.hasTranslatableTextSubtitles
             let speech = await SubtitleAIService.supportedTranscriptionLocales()
@@ -2127,6 +2113,7 @@ private struct AISubtitleGeneratorCard: View {
 
 private struct IdleLandingView: View {
     let recentFiles: [MediaHistoryEntry]
+    let availableWidth: CGFloat
     let availableHeight: CGFloat
     @Binding var thumbnails: [String: NSImage]
     let onOpenFile: () -> Void
@@ -2149,165 +2136,155 @@ private struct IdleLandingView: View {
         visibleRecents.map(Self.thumbnailCacheKey(for:))
     }
 
+    private var appVersionLabel: String {
+        let v = (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "1.1.0"
+        return "Version \(v)"
+    }
+
     var body: some View {
-        Group {
-            if visibleRecents.isEmpty {
-                emptyHeroCard
-            } else {
-                recentGalleryCard
+        let compact = availableWidth < 700
+        let leftWidth: CGFloat = compact ? 200 : 235
+        let cardHeight = min(430, max(270, availableHeight - 72))
+
+        HStack(spacing: 0) {
+            VStack(spacing: 14) {
+                Spacer(minLength: 6)
+
+                if let icon = NSApp.applicationIconImage {
+                    Image(nsImage: icon)
+                        .resizable()
+                        .aspectRatio(contentMode: .fit)
+                        .frame(width: compact ? 64 : 76, height: compact ? 64 : 76)
+                        .shadow(color: .black.opacity(0.35), radius: 8, y: 4)
+                } else {
+                    Image(systemName: "play.circle.fill")
+                        .font(.system(size: 56))
+                        .foregroundStyle(Color.accentColor)
+                }
+
+                VStack(spacing: 2) {
+                    Text("Luma")
+                        .font(.system(size: 22, weight: .semibold))
+                        .foregroundStyle(.white)
+                    Text(appVersionLabel)
+                        .font(.system(size: 11))
+                        .foregroundStyle(.white.opacity(0.45))
+                }
+
+                VStack(spacing: 7) {
+                    Button(action: onOpenFile) {
+                        HStack {
+                            Image(systemName: "folder")
+                                .font(.system(size: 12))
+                            Text("Open File…")
+                            Spacer()
+                            Text("⌘O")
+                                .font(.system(size: 10.5, design: .monospaced))
+                                .opacity(0.72)
+                        }
+                        .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(IINAActionButtonStyle(prominent: true))
+
+                    Button(action: onShowShortcuts) {
+                        HStack {
+                            Image(systemName: "keyboard")
+                                .font(.system(size: 12))
+                            Text("Shortcuts")
+                            Spacer()
+                            Text("⌘/")
+                                .font(.system(size: 10.5, design: .monospaced))
+                                .opacity(0.6)
+                        }
+                        .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(IINAActionButtonStyle(prominent: false))
+                }
+                .padding(.top, 6)
+
+                Spacer(minLength: 6)
+
+                Text("Drop video, music, or subtitles")
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(.white.opacity(0.42))
+                    .multilineTextAlignment(.center)
             }
+            .padding(.horizontal, compact ? 18 : 22)
+            .padding(.vertical, 20)
+            .frame(width: leftWidth)
+            .frame(maxHeight: .infinity)
+            .background(Color.white.opacity(0.02))
+
+            Rectangle()
+                .fill(.white.opacity(0.08))
+                .frame(width: 0.75)
+
+            VStack(alignment: .leading, spacing: 10) {
+                HStack {
+                    Text("Recent Files")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(.white.opacity(0.82))
+                    Spacer()
+                    if !visibleRecents.isEmpty {
+                        Button("Clear", action: onClearRecents)
+                            .buttonStyle(.plain)
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(.white.opacity(0.5))
+                            .help("Clear Recent Files History")
+                    }
+                }
+                .padding(.horizontal, 16)
+                .padding(.top, 16)
+
+                HairlineDivider(opacity: 0.08)
+                    .padding(.horizontal, 16)
+
+                if visibleRecents.isEmpty {
+                    VStack(spacing: 8) {
+                        Spacer()
+                        Image(systemName: "film.stack")
+                            .font(.system(size: 28, weight: .light))
+                            .foregroundStyle(.white.opacity(0.28))
+                        Text("No Recent Files")
+                            .font(.system(size: 13, weight: .medium))
+                            .foregroundStyle(.white.opacity(0.62))
+                        Text("Drop any file here or choose Open File")
+                            .font(.system(size: 11))
+                            .foregroundStyle(.white.opacity(0.4))
+                        Spacer()
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else {
+                    ScrollView(.vertical, showsIndicators: true) {
+                        LazyVStack(spacing: 2) {
+                            ForEach(visibleRecents) { entry in
+                                let cacheKey = Self.thumbnailCacheKey(for: entry)
+                                RecentFileRowView(
+                                    entry: entry,
+                                    thumbnail: thumbnails[cacheKey],
+                                    relativeDate: Self.relativeDateString(for: entry.updatedAt),
+                                    onOpen: onOpenRecent,
+                                    onRemove: { onRemoveRecent(entry.fileKey) }
+                                )
+                            }
+                        }
+                        .padding(.horizontal, 10)
+                        .padding(.bottom, 12)
+                    }
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(Color.black.opacity(0.14))
         }
-        .padding(24)
+        .frame(maxWidth: 740)
+        .frame(height: cardHeight)
+        .frostedSurface(.panel, cornerRadius: 14, translucent: false)
+        .padding(.horizontal, 24)
+        .padding(.top, 26)
+        .padding(.bottom, 20)
         .task(id: taskKey) {
             await loadMissingThumbnails(for: visibleRecents)
         }
-    }
-
-    private var emptyHeroCard: some View {
-        VStack(spacing: 18) {
-            Image(systemName: "film.stack")
-                .font(.system(size: 34, weight: .light))
-                .foregroundStyle(.white.opacity(0.92))
-                .frame(width: 68, height: 68)
-                .brushedMetalSurface(.raised, cornerRadius: 18, translucent: false)
-
-            Text("Luma")
-                .font(.system(size: 28, weight: .semibold, design: .rounded))
-                .foregroundStyle(.white)
-
-            Text("Drop any video, music, or subtitle file here")
-                .font(.system(size: 13))
-                .foregroundStyle(.white.opacity(0.65))
-
-            Button(action: onOpenFile) {
-                Label("Open File…", systemImage: "folder")
-            }
-            .buttonStyle(MetalActionButtonStyle(prominent: true))
-
-            shortcutFooter
-                .padding(.top, 8)
-        }
-        .padding(34)
-        .brushedMetalSurface(.panel, cornerRadius: 24, translucent: false)
-    }
-
-    private var recentGalleryCard: some View {
-        let maxGridHeight = max(160, availableHeight - 220)
-
-        return VStack(alignment: .leading, spacing: 16) {
-            HStack(spacing: 13) {
-                Image(systemName: "film.stack")
-                    .font(.system(size: 20, weight: .light))
-                    .foregroundStyle(.white.opacity(0.92))
-                    .frame(width: 42, height: 42)
-                    .brushedMetalSurface(.raised, cornerRadius: 11, translucent: false, showsShadow: false)
-
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Luma")
-                        .font(.system(size: 20, weight: .semibold, design: .rounded))
-                        .foregroundStyle(.white)
-                    Text("Drop any video, music, or subtitle file here")
-                        .font(.system(size: 12))
-                        .foregroundStyle(.white.opacity(0.62))
-                        .lineLimit(1)
-                }
-
-                Spacer(minLength: 12)
-
-                Button(action: onOpenFile) {
-                    Label("Open File…", systemImage: "folder")
-                }
-                .buttonStyle(MetalActionButtonStyle(prominent: true))
-            }
-
-            EtchedMetalDivider()
-
-            HStack {
-                Label("Recently Opened", systemImage: "clock.arrow.circlepath")
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(.white.opacity(0.84))
-                Spacer()
-                Button("Clear", action: onClearRecents)
-                    .buttonStyle(MetalActionButtonStyle(prominent: false))
-                    .controlSize(.small)
-                    .help("Clear Recent Files History")
-            }
-
-            ViewThatFits(in: .vertical) {
-                recentGrid
-                ScrollView(.vertical, showsIndicators: true) {
-                    recentGrid
-                        .padding(.trailing, 4)
-                }
-                .frame(maxHeight: maxGridHeight)
-            }
-
-            if availableHeight >= 450 {
-                shortcutFooter
-                    .frame(maxWidth: .infinity)
-                    .padding(.top, 2)
-            }
-        }
-        .padding(24)
-        .frame(maxWidth: 780)
-        .brushedMetalSurface(.panel, cornerRadius: 24, translucent: false)
-    }
-
-    private var recentGrid: some View {
-        LazyVGrid(
-            columns: [GridItem(.adaptive(minimum: 195, maximum: 245), spacing: 12)],
-            spacing: 12
-        ) {
-            ForEach(visibleRecents) { entry in
-                let cacheKey = Self.thumbnailCacheKey(for: entry)
-                RecentFileCardView(
-                    entry: entry,
-                    thumbnail: thumbnails[cacheKey],
-                    relativeDate: Self.relativeDateString(for: entry.updatedAt),
-                    onOpen: onOpenRecent,
-                    onRemove: { onRemoveRecent(entry.fileKey) }
-                )
-            }
-        }
-    }
-
-    private var shortcutFooter: some View {
-        ViewThatFits(in: .horizontal) {
-            HStack(spacing: 14) {
-                shortcutChip(key: "Space", label: "Play / Pause")
-                shortcutChip(key: ", / .", label: "Step Frame")
-                shortcutChip(key: "L", label: "Loop Section")
-                shortcutChip(key: "R", label: "Screen Fit")
-                shortcutChip(key: "I", label: "Info")
-                Button(action: onShowShortcuts) {
-                    shortcutChip(key: "⌘/", label: "All Shortcuts")
-                }
-                .buttonStyle(.plain)
-                .help("View All Keyboard Shortcuts (⌘/)")
-            }
-            HStack(spacing: 12) {
-                shortcutChip(key: "Space", label: "Play / Pause")
-                shortcutChip(key: "R", label: "Screen Fit")
-                Button(action: onShowShortcuts) {
-                    shortcutChip(key: "⌘/", label: "Shortcuts")
-                }
-                .buttonStyle(.plain)
-            }
-        }
-    }
-
-    private func shortcutChip(key: String, label: String) -> some View {
-        HStack(spacing: 5) {
-            Text(key)
-                .font(.system(size: 11, weight: .semibold, design: .monospaced))
-                .padding(.horizontal, 6)
-                .padding(.vertical, 2.5)
-                .brushedMetalSurface(.recessed, cornerRadius: 5, translucent: false, showsShadow: false)
-            Text(label)
-                .font(.system(size: 11))
-                .foregroundStyle(.white.opacity(0.62))
-        }
-        .foregroundStyle(.white.opacity(0.88))
     }
 
     private static func previewTimestamp(for entry: MediaHistoryEntry) -> TimeInterval {
@@ -2364,7 +2341,7 @@ private struct IdleLandingView: View {
     }
 }
 
-private struct RecentFileCardView: View {
+private struct RecentFileRowView: View {
     let entry: MediaHistoryEntry
     let thumbnail: NSImage?
     let relativeDate: String
@@ -2378,14 +2355,13 @@ private struct RecentFileCardView: View {
     }
 
     var body: some View {
-        ZStack(alignment: .topTrailing) {
+        HStack(spacing: 10) {
             Button {
                 onOpen(entry.url, true)
             } label: {
-                VStack(alignment: .leading, spacing: 7) {
+                HStack(spacing: 11) {
                     ZStack(alignment: .bottom) {
-                        Color.black.opacity(0.42)
-                            .aspectRatio(16.0 / 9.0, contentMode: .fit)
+                        Color.black.opacity(0.45)
                             .overlay {
                                 if let thumbnail {
                                     Image(nsImage: thumbnail)
@@ -2393,97 +2369,87 @@ private struct RecentFileCardView: View {
                                         .scaledToFill()
                                 } else {
                                     Image(systemName: isAudioFile ? "music.note" : "film")
-                                        .font(.system(size: 22, weight: .light))
-                                        .foregroundStyle(.white.opacity(0.4))
+                                        .font(.system(size: 14, weight: .light))
+                                        .foregroundStyle(.white.opacity(0.42))
                                 }
                             }
                             .overlay {
                                 if isHovering {
-                                    Color.black.opacity(0.22)
-                                    Image(systemName: "play.circle.fill")
-                                        .font(.system(size: 28))
-                                        .foregroundStyle(.white.opacity(0.92))
-                                        .shadow(color: .black.opacity(0.5), radius: 6)
-                                }
-                            }
-                            .clipShape(RoundedRectangle(cornerRadius: 8))
-
-                        VStack(spacing: 0) {
-                            HStack {
-                                Spacer()
-                                if entry.duration > 0 {
-                                    Text(formatTimestamp(entry.duration))
-                                        .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                                    Color.black.opacity(0.28)
+                                    Image(systemName: "play.fill")
+                                        .font(.system(size: 12))
                                         .foregroundStyle(.white.opacity(0.95))
-                                        .padding(.horizontal, 6)
-                                        .padding(.vertical, 2)
-                                        .background(.black.opacity(0.72), in: RoundedRectangle(cornerRadius: 4))
-                                        .padding(6)
                                 }
                             }
 
-                            if entry.hasResumePosition && entry.progressFraction > 0 {
-                                GeometryReader { geo in
-                                    ZStack(alignment: .leading) {
-                                        Rectangle()
-                                            .fill(.white.opacity(0.25))
-                                        Rectangle()
-                                            .fill(Color.accentColor)
-                                            .frame(width: max(4, geo.size.width * entry.progressFraction))
-                                    }
+                        if entry.hasResumePosition && entry.progressFraction > 0 {
+                            GeometryReader { geo in
+                                ZStack(alignment: .leading) {
+                                    Rectangle().fill(.white.opacity(0.25))
+                                    Rectangle()
+                                        .fill(Color.accentColor)
+                                        .frame(width: max(3, geo.size.width * entry.progressFraction))
                                 }
-                                .frame(height: 3)
                             }
+                            .frame(height: 2.5)
                         }
                     }
-                    .clipShape(RoundedRectangle(cornerRadius: 8))
+                    .frame(width: 68, height: 38)
+                    .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
                     .overlay {
-                        RoundedRectangle(cornerRadius: 8, style: .continuous)
-                            .strokeBorder(
-                                LinearGradient(
-                                    colors: [.black.opacity(0.72), .white.opacity(0.18)],
-                                    startPoint: .top,
-                                    endPoint: .bottom
-                                ),
-                                lineWidth: 1
-                            )
+                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            .strokeBorder(.white.opacity(0.10), lineWidth: 0.5)
                     }
 
                     VStack(alignment: .leading, spacing: 2) {
                         Text(entry.displayTitle)
-                            .font(.system(size: 12, weight: .semibold))
-                            .foregroundStyle(.white.opacity(0.95))
+                            .font(.system(size: 12.5, weight: .medium))
+                            .foregroundStyle(.white.opacity(0.94))
                             .lineLimit(1)
                             .truncationMode(.middle)
 
-                        Text(subtitleText)
-                            .font(.system(size: 10.5))
-                            .foregroundStyle(.white.opacity(0.6))
-                            .lineLimit(1)
+                        HStack(spacing: 5) {
+                            if entry.duration > 0 {
+                                Text(formatTimestamp(entry.duration))
+                                    .font(.system(size: 10.5, design: .monospaced))
+                                    .foregroundStyle(.white.opacity(0.55))
+                                Text("·")
+                                    .foregroundStyle(.white.opacity(0.35))
+                            }
+                            Text(subtitleText)
+                                .font(.system(size: 10.5))
+                                .foregroundStyle(.white.opacity(0.55))
+                                .lineLimit(1)
+                        }
                     }
-                    .padding(.horizontal, 2)
+
+                    Spacer(minLength: 4)
                 }
-                .padding(8)
-                .brushedMetalSurface(.card, cornerRadius: 12, translucent: false, highlighted: isHovering, showsShadow: false)
+                .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
 
             if isHovering {
                 Button(action: onRemove) {
-                    Image(systemName: "xmark.circle.fill")
-                        .font(.system(size: 16))
-                        .symbolRenderingMode(.palette)
-                        .foregroundStyle(.white.opacity(0.92), .black.opacity(0.7))
+                    Image(systemName: "xmark")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(.white.opacity(0.55))
+                        .frame(width: 22, height: 22)
+                        .background(Circle().fill(.white.opacity(0.10)))
                 }
                 .buttonStyle(.plain)
-                .padding(12)
                 .help("Remove from Recent")
-                .transition(.opacity)
             }
         }
-        .onHover { hovering in
-            isHovering = hovering
+        .padding(.horizontal, 8)
+        .padding(.vertical, 6)
+        .background {
+            if isHovering {
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .fill(.white.opacity(0.08))
+            }
         }
+        .onHover { isHovering = $0 }
         .help(entry.url.path)
         .contextMenu {
             Button(entry.hasResumePosition ? "Resume Playback" : "Play") {

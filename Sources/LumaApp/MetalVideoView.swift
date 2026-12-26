@@ -285,7 +285,7 @@ private struct SubtitleWordLookupPopoverView: View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
                 Image(systemName: "character.book.closed.fill")
-                    .foregroundStyle(.orange)
+                    .foregroundStyle(Color.accentColor)
                 Text(word)
                     .font(.system(size: 14, weight: .bold))
             }

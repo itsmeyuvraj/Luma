@@ -39,19 +39,19 @@ struct CinemaStudioPopover: View {
                             session.setAspectRatioMode(.original)
                         }
                     }
-                    .buttonStyle(MetalActionButtonStyle(prominent: false))
+                    .buttonStyle(IINAActionButtonStyle(prominent: false))
                     .controlSize(.small)
                 } else {
                     Button("Reset") {
                         onUserInteraction()
                         session.applyAudioPreset(.bypass)
                     }
-                    .buttonStyle(MetalActionButtonStyle(prominent: false))
+                    .buttonStyle(IINAActionButtonStyle(prominent: false))
                     .controlSize(.small)
                 }
             }
 
-            EtchedMetalDivider()
+            HairlineDivider()
 
             if selectedTab == .video {
                 VideoStudioSection(
@@ -71,7 +71,12 @@ struct CinemaStudioPopover: View {
         .foregroundStyle(.white.opacity(0.92))
         .padding(14)
         .frame(width: 348)
-        .background(Color(white: 0.11).opacity(0.85))
+        .background {
+            ZStack {
+                VisualEffectBlur(material: .popover, blendingMode: .withinWindow)
+                Color(white: 0.10).opacity(0.45)
+            }
+        }
         .preferredColorScheme(.dark)
         .onAppear { hudModel.activePopoverCount += 1 }
         .onDisappear { hudModel.activePopoverCount = max(0, hudModel.activePopoverCount - 1) }
@@ -148,7 +153,7 @@ private struct VideoStudioSection: View {
                     if enh.autoCropBlackBars && session.autoCropRect != .full {
                         Text(String(format: "Trimmed %.0f%% × %.0f%%", session.autoCropRect.width * 100, session.autoCropRect.height * 100))
                             .font(.system(size: 10, design: .monospaced))
-                            .foregroundStyle(.orange)
+                            .foregroundStyle(Color.accentColor)
                     }
                 }
             }
@@ -169,7 +174,7 @@ private struct VideoStudioSection: View {
             .toggleStyle(.switch)
             .controlSize(.small)
 
-            EtchedMetalDivider()
+            HairlineDivider()
 
             shaderSliderRow(title: "Smooth Color Gradients", value: enh.debandStrength) { val in
                 var next = enh
@@ -236,12 +241,12 @@ private struct AudioStudioSection: View {
                         onUserInteraction()
                         session.applyAudioPreset(preset)
                     }
-                    .buttonStyle(MetalActionButtonStyle(prominent: active))
+                    .buttonStyle(IINAActionButtonStyle(prominent: active))
                     .controlSize(.small)
                 }
             }
 
-            EtchedMetalDivider()
+            HairlineDivider()
 
             VStack(alignment: .leading, spacing: 6) {
                 HStack {
@@ -313,7 +318,7 @@ private struct AudioStudioSection: View {
             }
 
             if state.channelMode == .stereoMix {
-                EtchedMetalDivider()
+                HairlineDivider()
                 Text("Surround Sound Mix")
                     .font(.system(size: 11, weight: .semibold))
                     .foregroundStyle(.white.opacity(0.7))
@@ -335,7 +340,7 @@ private struct AudioStudioSection: View {
                 }
             }
 
-            EtchedMetalDivider()
+            HairlineDivider()
 
             Text("Equalizer")
                 .font(.system(size: 11, weight: .semibold))

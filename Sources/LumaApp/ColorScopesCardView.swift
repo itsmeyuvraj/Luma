@@ -19,8 +19,8 @@ struct ColorScopesCardView: View {
                         .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
                         .padding(.horizontal, 6)
                         .padding(.vertical, 2)
-                        .background(Capsule().fill(Color.orange.opacity(0.25)))
-                        .foregroundStyle(.orange)
+                        .background(Capsule().fill(Color.accentColor.opacity(0.24)))
+                        .foregroundStyle(Color.accentColor)
                 }
                 if session.stats.bitrateMbps > 0.01 {
                     Text(String(format: "%.1f Mbps", session.stats.bitrateMbps))
@@ -82,16 +82,16 @@ struct ColorScopesCardView: View {
                             if idx == 0 { path.move(to: CGPoint(x: x, y: y)) }
                             else { path.addLine(to: CGPoint(x: x, y: y)) }
                         }
-                        ctx.stroke(path, with: .color(.orange.opacity(0.9)), lineWidth: 1.5)
+                        ctx.stroke(path, with: .color(.accentColor.opacity(0.92)), lineWidth: 1.5)
                     }
                     .frame(height: 22)
-                    .background(Color.black.opacity(0.45))
+                    .background(Color.black.opacity(0.35))
                     .clipShape(RoundedRectangle(cornerRadius: 4))
                 }
             }
         }
         .padding(12)
-        .brushedMetalSurface(.panel, cornerRadius: 14, translucent: true)
+        .frostedSurface(.panel, cornerRadius: 12, translucent: true)
     }
 
     private func drawScopePlane(

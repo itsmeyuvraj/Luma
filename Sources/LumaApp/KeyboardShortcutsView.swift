@@ -84,7 +84,7 @@ struct KeyboardShortcutsDialogView: View {
 
     var body: some View {
         ZStack {
-            BrushedMetalBackdrop()
+            IINAWindowBackdrop()
 
             VStack(alignment: .leading, spacing: 16) {
                 HStack(spacing: 12) {
@@ -92,25 +92,25 @@ struct KeyboardShortcutsDialogView: View {
                         .font(.system(size: 18, weight: .medium))
                         .foregroundStyle(.white.opacity(0.92))
                         .frame(width: 38, height: 38)
-                        .brushedMetalSurface(.raised, cornerRadius: 10, translucent: false, showsShadow: false)
+                        .frostedSurface(.raised, cornerRadius: 10, translucent: false, showsShadow: false)
 
                     VStack(alignment: .leading, spacing: 2) {
                         Text("Keyboard Shortcuts")
-                            .font(.system(size: 18, weight: .semibold, design: .rounded))
+                            .font(.system(size: 18, weight: .semibold))
                             .foregroundStyle(.white)
                         Text("Every playback, sound, subtitle, and display shortcut in Luma")
                             .font(.system(size: 11.5))
-                            .foregroundStyle(.white.opacity(0.62))
+                            .foregroundStyle(.white.opacity(0.60))
                     }
 
                     Spacer()
 
                     Button("Done", action: onClose)
-                        .buttonStyle(MetalActionButtonStyle(prominent: true))
+                        .buttonStyle(IINAActionButtonStyle(prominent: true))
                         .keyboardShortcut(.cancelAction)
                 }
 
-                EtchedMetalDivider()
+                HairlineDivider()
 
                 ScrollView(.vertical, showsIndicators: true) {
                     LazyVGrid(columns: columns, spacing: 14) {
@@ -132,14 +132,14 @@ struct KeyboardShortcutsDialogView: View {
                 .font(.system(size: 12, weight: .semibold))
                 .foregroundStyle(.white.opacity(0.9))
 
-            EtchedMetalDivider()
+            HairlineDivider()
 
             VStack(spacing: 7) {
                 ForEach(section.items) { item in
                     HStack(spacing: 8) {
                         Text(item.title)
                             .font(.system(size: 11.5))
-                            .foregroundStyle(.white.opacity(0.82))
+                            .foregroundStyle(.white.opacity(0.84))
                             .lineLimit(1)
 
                         Spacer(minLength: 8)
@@ -151,7 +151,7 @@ struct KeyboardShortcutsDialogView: View {
                                     .foregroundStyle(.white.opacity(0.94))
                                     .padding(.horizontal, 6)
                                     .padding(.vertical, 2.5)
-                                    .brushedMetalSurface(.recessed, cornerRadius: 5, translucent: false, showsShadow: false)
+                                    .frostedSurface(.recessed, cornerRadius: 5, translucent: false, showsShadow: false)
                             }
                         }
                     }
@@ -159,7 +159,7 @@ struct KeyboardShortcutsDialogView: View {
             }
         }
         .padding(14)
-        .brushedMetalSurface(.card, cornerRadius: 14, translucent: false, showsShadow: false)
+        .frostedSurface(.card, cornerRadius: 12, translucent: false, showsShadow: false)
     }
 }
 
